@@ -27,6 +27,9 @@ pub(crate) fn build(kind: ProviderKind, opts: &ClientOptions) -> Result<Arc<dyn 
         ProviderKind::Browserbase => Ok(Arc::new(browserbase::BrowserbaseProvider::new(opts)?)),
         #[cfg(feature = "kernel")]
         ProviderKind::Kernel => Ok(Arc::new(kernel::KernelProvider::new(opts)?)),
+        ProviderKind::External => Err(Error::Config(
+            "external providers must be registered with Browsers::from_provider".into(),
+        )),
         #[allow(unreachable_patterns)]
         other => Err(Error::Config(format!(
             "provider '{other}' is not compiled in (enable the `{other}` feature)"

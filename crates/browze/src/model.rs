@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::error::Error;
 
-/// The providers this crate knows. Each one sits behind a Cargo feature of the same name.
+/// Built-in browser providers and implementations supplied by library users.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -26,10 +26,12 @@ pub enum ProviderKind {
     Browserbase,
     /// Kernel (`api.onkernel.com`).
     Kernel,
+    /// A provider supplied through [`Browsers::from_provider`](crate::Browsers::from_provider).
+    External,
 }
 
 impl ProviderKind {
-    /// Every provider kind, in the documented order.
+    /// Every built-in provider kind, in the documented order.
     pub const ALL: [ProviderKind; 4] = [Self::Local, Self::Steel, Self::Browserbase, Self::Kernel];
 
     pub fn as_str(self) -> &'static str {
@@ -38,6 +40,7 @@ impl ProviderKind {
             Self::Steel => "steel",
             Self::Browserbase => "browserbase",
             Self::Kernel => "kernel",
+            Self::External => "external",
         }
     }
 
@@ -48,6 +51,7 @@ impl ProviderKind {
             Self::Steel => cfg!(feature = "steel"),
             Self::Browserbase => cfg!(feature = "browserbase"),
             Self::Kernel => cfg!(feature = "kernel"),
+            Self::External => false,
         }
     }
 }
@@ -67,6 +71,7 @@ impl FromStr for ProviderKind {
             "steel" => Ok(Self::Steel),
             "browserbase" | "bb" => Ok(Self::Browserbase),
             "kernel" => Ok(Self::Kernel),
+            "external" => Ok(Self::External),
             other => Err(Error::Config(format!(
                 "unknown provider '{other}' (expected one of: local, steel, browserbase, kernel)"
             ))),
@@ -75,10 +80,11 @@ impl FromStr for ProviderKind {
 }
 
 /// Whether and how a human can watch (and take over) a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LiveViewSupport {
+    #[default]
     None,
     ReadOnly,
     Interactive,
@@ -96,8 +102,8 @@ pub enum RecordingFormat {
 }
 
 /// Static description of what a provider can do. Plan limits are not modelled: the provider's
-/// 402 / 403 maps to [`Error::Plan`].
-#[derive(Debug, Clone, Serialize)]
+/// 402 / 403 maps to [`Error::Plan`]. The default declares no optional capabilities.
+#[derive(Debug, Clone, Default, Serialize)]
 #[non_exhaustive]
 pub struct Capabilities {
     pub live_view: LiveViewSupport,
