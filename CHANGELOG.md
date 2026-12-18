@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.1.0)
+## 0.1.0 (2026-12-18)
 
 - Renamed from the working name `browserharbor` to `browze` before the first release: crates
   `browze` / `browze-cli`, the `browze` command, `browze-rs` on PyPI and npm (`browze_rs` in

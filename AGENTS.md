@@ -11,7 +11,7 @@ Puppeteer or chromiumoxide to the session's CDP URL. See [SPEC.md](SPEC.md) and 
 The docs site (`docs/`, `zensical.toml`, published by `docs.yml` to <https://phil65.github.io/browze-rs/>)
 includes sections of the README (`<!-- --8<-- [start:name] -->` markers): edit the text there.
 Preview with `uvx zensical serve`. Links between README sections use the site's URL. `docs.yml` adds the
-rustdoc of `browze` under `/rust/`. `docs/installation.md` is the only page that says there is no release yet.
+rustdoc of `browze` under `/rust/`.
 
 ## Layout
 

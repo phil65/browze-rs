@@ -1,40 +1,38 @@
 # Installation
 
-There is no release yet: install from source. This needs [Rust](https://rustup.rs) 1.95 or newer.
-
 === "Python"
 
     ```bash
-    pip install "browze-rs @ git+https://github.com/phil65/browze-rs#subdirectory=crates/browze-py"
+    uv add browze-rs   # or: pip install browze-rs
     ```
 
-    CPython 3.14 or newer. This also installs the `browze` command.
+    CPython 3.14 or newer (prebuilt `abi3` wheels). This also installs the `browze` command.
 
 === "TypeScript / Bun"
 
     ```bash
-    git clone https://github.com/phil65/browze-rs
-    cd browze-rs/crates/browze-napi
-    bun install && bun run build:release
+    bun add browze-rs   # or: npm install browze-rs
     ```
 
-    Then, in your project:
-
-    ```bash
-    npm install /path/to/browze-rs/crates/browze-napi   # or: bun add
-    ```
+    Prebuilt native binaries for Linux, macOS and Windows.
 
 === "Command line & MCP"
 
+    A binary from [GitHub Releases](https://github.com/phil65/browze-rs/releases), or:
+
     ```bash
-    cargo install --git https://github.com/phil65/browze-rs browze-cli
+    cargo install browze-cli
     ```
 
 === "Rust"
 
     ```bash
-    cargo add browze --git https://github.com/phil65/browze-rs
+    cargo add browze   # features: local, steel, browserbase, kernel (default), schema
     ```
+
+From source (needs [Rust](https://rustup.rs) 1.95 or newer):
+`pip install "browze-rs @ git+https://github.com/phil65/browze-rs#subdirectory=crates/browze-py"`,
+`cargo install --git https://github.com/phil65/browze-rs browze-cli`.
 
 The hosted providers need an [API key](providers.md#api-keys); the local one a Chrome, Chromium, Edge or
 Brave on this machine.
