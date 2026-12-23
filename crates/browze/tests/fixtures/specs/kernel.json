@@ -529,7 +529,7 @@
     "type": "object"
    },
    "BrowserLiveViewScope": {
-    "description": "`read` shows the browser without accepting input. `control` also lets the viewer\ndrive the browser through the live view.\n",
+    "description": "`read` shows the browser without accepting input. `control` also lets the viewer\ndrive the browser through the live view. Read-only links cannot connect to older\nmacOS browser images.\n",
     "enum": [
      "read",
      "control"
@@ -572,12 +572,12 @@
     "additionalProperties": false,
     "properties": {
      "locale": {
-      "description": "Session-only supported canonical BCP 47 locale override. Omit to use the default for the browser's region.",
+      "description": "Supported canonical BCP 47 locale override for this session.",
       "example": "en-US",
       "type": "string"
      },
      "timezone": {
-      "description": "Session-only IANA timezone override. Omit to use the default for the browser's region.",
+      "description": "IANA timezone override for this session.",
       "example": "America/Los_Angeles",
       "type": "string"
      }
@@ -585,9 +585,10 @@
     "type": "object"
    },
    "BrowserLocationSource": {
-    "description": "Where one effective browser location field came from. `override` is set explicitly on the session; `default` comes from the browser's region.",
+    "description": "Source of the selected timezone or locale. `override` is set on the session, `proxy` comes from the proxy's configured geography, and `default` comes from the browser region.",
     "enum": [
      "override",
+     "proxy",
      "default"
     ],
     "type": "string",
@@ -941,7 +942,7 @@
      },
      "fingerprint": {
       "$ref": "#/components/schemas/BrowserFingerprint",
-      "description": "Closed beta: contact Kernel to enable fingerprint overrides for your organization.\nOverrides browser attributes presented to websites for this session.\nSupports linux and macos and requires challenge_handling.enabled=true, headless=false, gpu=false,\nand default memory. Omit to preserve the default browser behavior.\n"
+      "description": "Beta. Overrides browser attributes presented to websites for this session.\nSupports linux and macos and requires challenge_handling.enabled=true, headless=false, gpu=false,\nand default memory. Omit to preserve the default browser behavior.\n"
      },
      "gpu": {
       "description": "If true, enables GPU acceleration for the browser session. Requires Start-Up or Enterprise plan, headless=false, and region=us-east.",
@@ -965,7 +966,7 @@
      },
      "location": {
       "$ref": "#/components/schemas/BrowserLocationRequest",
-      "description": "Optional session-only timezone and locale overrides. Each omitted field uses the default for the browser's region. start_url opens once the location applies."
+      "description": "Optional timezone and locale overrides. Each omitted field uses the managed proxy's configured geography when available for the session, otherwise the browser region default."
      },
      "memory": {
       "$ref": "#/components/schemas/BrowserMemoryRequest",
@@ -985,7 +986,7 @@
      },
      "platform": {
       "$ref": "#/components/schemas/BrowserPlatform",
-      "description": "Host platform for the browser. Omit it, or set `os` to `linux`, for a Linux browser. This is the operating system the browser runs on; `fingerprint.os` only changes what a Linux browser reports to websites. macOS browsers require an active Start-Up or Enterprise plan (including Start-Up trials); other plans get 403 `insufficient_plan`. macOS browsers are headful and run only in `us-east`. Requests can return 503 `platform_unavailable` when no macOS capacity is configured. A macOS request that sets `headless: true`, `memory`, `gpu`, `video_memory`, `profile`, `fingerprint`, `bandwidth`, `standby_idle_timeout_seconds`, or a region other than `us-east` returns 400 `unsupported_configuration`, listing those fields in `unsupported_fields`. Browser locale and timezone overrides do not change placement.\n"
+      "description": "Host platform for the browser. Omit it, or set `os` to `linux`, for a Linux browser. This is the operating system the browser runs on; `fingerprint.os` only changes what a Linux browser reports to websites. macOS browsers require an active Start-Up or Enterprise plan (including Start-Up trials); other plans get 403 `insufficient_plan`. macOS browsers are headful and run only in `us-east`. Requests can return 503 `platform_unavailable` when no macOS capacity is configured. A macOS request that sets `headless: true`, `memory`, `gpu`, `video_memory`, `fingerprint`, `bandwidth`, `standby_idle_timeout_seconds`, or a region other than `us-east` returns 400 `unsupported_configuration`, listing those fields in `unsupported_fields`. Browser locale and timezone overrides do not change placement.\n"
      },
      "profile": {
       "$ref": "#/components/schemas/BrowserProfile"
@@ -1016,7 +1017,7 @@
       "type": "boolean"
      },
      "start_url": {
-      "description": "Optional URL to open when the browser session is created. Navigation is best-effort, so navigation failures do not prevent the session from being created.",
+      "description": "Optional URL to open when the browser session is created. Navigation is best-effort and is attempted after any location settings are applied.",
       "example": "https://example.com",
       "type": "string"
      },
@@ -1558,7 +1559,8 @@
       }
      },
      {
-      "description": "Number of results to skip. Defaults to 0.",
+      "deprecated": true,
+      "description": "Deprecated: Use page_token instead. Number of results to skip. Defaults to 0. Ignored when page_token is set.",
       "in": "query",
       "name": "offset",
       "required": false,
@@ -1566,6 +1568,15 @@
        "default": 0,
        "minimum": 0,
        "type": "integer"
+      }
+     },
+     {
+      "description": "Page token from X-Next-Page-Token for the next page of results.",
+      "in": "query",
+      "name": "page_token",
+      "required": false,
+      "schema": {
+       "type": "string"
       }
      },
      {
@@ -1628,13 +1639,19 @@
         }
        },
        "X-Next-Offset": {
-        "description": "The offset where the next page starts. 0 when there are no more results.",
+        "description": "The offset where the next page starts. 0 when there are no more results. Omitted when paging with page_token.",
         "schema": {
          "type": "integer"
         }
        },
+       "X-Next-Page-Token": {
+        "description": "Page token for the next page, omitted when there are no more results.",
+        "schema": {
+         "type": "string"
+        }
+       },
        "X-Offset": {
-        "description": "The offset used for pagination",
+        "description": "The offset used for pagination. Omitted when paging with page_token.",
         "schema": {
          "type": "integer"
         }
@@ -2160,7 +2177,7 @@
    "url": "https://api.onkernel.com"
   }
  ],
- "x-source-sha256": "73f4563fffeef9fe819bdd3850020bf2be98910c126f612094c95f1fb1d59302",
+ "x-source-sha256": "dac1e2a3f137ab7ff6872716cba759e8697c925ef5eef76e19af222d6e9701ec",
  "x-trimmed-operations": [
   "post /browsers",
   "get /browsers",

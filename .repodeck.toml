@@ -7,7 +7,7 @@ type = "github-commits"
 repo = "steel-dev/sdk"
 branch = "main"
 paths = ["openapi.json"]
-pin = "90cc86f673e2"
+pin = "78734abc30e9"
 url = "https://github.com/steel-dev/sdk/blob/main/openapi.json"
 code = ["crates/browze/src/providers/steel.rs", "crates/browze/tests/fixtures/specs/steel.json"]
 
@@ -25,7 +25,7 @@ type = "http-schema"
 url = "https://api.onkernel.com/spec.json"
 format = "openapi"
 normalize_json = false
-pin_sha256 = "73f4563fffeef9fe819bdd3850020bf2be98910c126f612094c95f1fb1d59302"
+pin_sha256 = "dac1e2a3f137ab7ff6872716cba759e8697c925ef5eef76e19af222d6e9701ec"
 code = ["crates/browze/src/providers/kernel.rs", "crates/browze/tests/fixtures/specs/kernel.json"]
 
 [[watch]]
@@ -33,7 +33,7 @@ name = "Browserbase API"
 type = "manual"
 url = "https://docs.browserbase.com/reference/api/overview.md"
 pin = "v1"
-last_checked = "2026-12-12"
+last_checked = "2026-12-23"
 cadence = "30d"
 code = ["crates/browze/src/providers/browserbase.rs", "crates/browze/tests/fixtures/specs/browserbase.json"]
 

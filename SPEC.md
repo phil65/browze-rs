@@ -211,7 +211,7 @@ impl SessionGuard {
 | `proxy: Managed` | `useProxy: true` or `{geolocation: {country, state, city}}` (upper-case) | `proxies: true` or `[{type: "browserbase", geolocation}]` (state only with US) | `Unsupported` (proxy resources: use `extra`) | `Unsupported` |
 | `proxy: Custom` | `proxyUrl` with credentials in the URL | `proxies: [{type: "external", server, username, password}]` | `Unsupported` | `--proxy-server` (no credentials) |
 | `proxy: Off` | `useProxy: false` | `proxies: false` | `proxy: {mode: "direct"}` | default |
-| `stealth` | `Unsupported` (only the deprecated `stealthConfig`, via `extra`) | `browserSettings.verified` | `challenge_handling.enabled = true` + `proxy.mode = "auto"` (the spec's equivalent of the deprecated `stealth`) | `Unsupported` |
+| `stealth` | `Unsupported` (Steel's `stealth` field, new in 2026-12, only via `extra`; not mapped yet) | `browserSettings.verified` | `challenge_handling.enabled = true` + `proxy.mode = "auto"` (the spec's equivalent of the deprecated `stealth`) | `Unsupported` |
 | `solve_captchas` | `solveCaptcha` | `browserSettings.solveCaptchas` (always sent) | `challenge_handling.enabled` | `Unsupported` |
 | `profile` | `profileId`, `persistProfile`; no profile + persist → new profile | `browserSettings.context {id, persist}` | `profile {id or name, save_changes}` | `--user-data-dir=<profiles_dir>/<name>`; without persist a throw-away copy |
 | `record` | `recording` | `browserSettings.recordSession` | `start_replay` | `Unsupported` |

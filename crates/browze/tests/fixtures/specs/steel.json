@@ -176,7 +176,7 @@
       "type": "array"
      },
      "extensionIds": {
-      "description": "Array of extension IDs to install in the session. Use ['all_ext'] to install all uploaded extensions.",
+      "description": "Array of extension IDs to install in the session. Use ['all_ext'] to install all uploaded extensions. With ['all_ext'], if several uploads share a name, only the most recently uploaded one is installed. A session can load at most 5 extensions.",
       "items": {
        "type": "string"
       },
@@ -285,7 +285,7 @@
       "type": "boolean"
      },
      "region": {
-      "description": "The desired region for the session. Available: us-east, us-west, us-central, eu-west, eu-central, ap-northeast, ap-southeast, sa-east. Legacy codes (iad, lax, ord) are also accepted."
+      "description": "The desired region for the session. Sessions are only scheduled in regions with live capacity; any other region returns 400 listing the regions available right now. Recognized codes: us-east, us-west, us-central, eu-west, eu-central, ap-northeast, ap-southeast, sa-east. Legacy codes (iad, lax, ord) are also accepted."
      },
      "sessionContext": {
       "additionalProperties": false,
@@ -516,7 +516,7 @@
      },
      "sessionId": {
       "deprecated": true,
-      "description": "Deprecated. A session ID of your choice. Steel will reject it in a future release, because the ID that Steel generates records where the session runs. Omit it, use the `id` in the response, and put your own ID in `metadata`.",
+      "description": "Deprecated. A session ID of your choice. Steel will reject it in a future release, because the ID that Steel generates records where the session runs. Omit it and use the `id` in the response. To map sessions to your own records, put your ID in `metadata`. To retry a create without making a duplicate session, send an Idempotency-Key header instead.",
       "format": "uuid",
       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
       "type": "string"
@@ -525,20 +525,48 @@
       "description": "Enable automatic captcha solving. Default is false.",
       "type": "boolean"
      },
+     "stealth": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "autoCaptchaSolving": {
+          "description": "Solve CAPTCHAs as soon as they are detected; when false, start solving with the solve endpoints. Applies only when `solveCaptcha` is on. Default true.",
+          "type": "boolean"
+         },
+         "humanizeInteractions": {
+          "description": "Move the mouse and type the way a person does. Default true.",
+          "type": "boolean"
+         },
+         "skipFingerprintInjection": {
+          "description": "Apply no fingerprint, and launch without stealth instead of in the Stealth browser. Default false.",
+          "type": "boolean"
+         }
+        },
+        "title": "Options",
+        "type": "object"
+       }
+      ],
+      "description": "Stealth for the session. `true` uses the Stealth browser with human-like input and automatic CAPTCHA solving. `false` turns all three off and applies no fingerprint. An object changes only the settings it names and keeps the rest of `true`, e.g. `{ autoCaptchaSolving: false }`. When omitted, verified organizations get `true`, except that a reused profile keeps the browser it was saved with."
+     },
      "stealthConfig": {
       "additionalProperties": false,
-      "description": "Stealth configuration for the session",
+      "deprecated": true,
+      "description": "Deprecated. Use `stealth` instead; this stops working on 2027-03-09. Until then, a request that sets any of these fields keeps the browser it got before and `stealth` is ignored. `humanizeInteractions` is on unless set to false.",
       "properties": {
        "autoCaptchaSolving": {
         "description": "When true, captchas will be automatically solved when detected. When false, use the solve endpoints to manually initiate solving.",
         "type": "boolean"
        },
        "humanizeInteractions": {
-        "description": "This flag will make the browser act more human-like by moving the mouse in a more natural way.",
+        "description": "This flag will make the browser act more human-like by moving the mouse in a more natural way. Defaults to true.",
         "type": "boolean"
        },
        "skipFingerprintInjection": {
-        "description": "This flag will skip the fingerprint generation for the session.",
+        "description": "Skips fingerprint injection for the session.",
         "type": "boolean"
        }
       },
@@ -3764,20 +3792,45 @@
       ],
       "type": "string"
      },
+     "stealth": {
+      "additionalProperties": false,
+      "description": "The stealth settings the session ran with. `browserMode` says whether it used the Stealth browser.",
+      "properties": {
+       "autoCaptchaSolving": {
+        "description": "Solve CAPTCHAs as soon as they are detected; when false, start solving with the solve endpoints. Applies only when `solveCaptcha` is on. Default true.",
+        "type": "boolean"
+       },
+       "humanizeInteractions": {
+        "description": "Move the mouse and type the way a person does. Default true.",
+        "type": "boolean"
+       },
+       "skipFingerprintInjection": {
+        "description": "Apply no fingerprint, and launch without stealth instead of in the Stealth browser. Default false.",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "humanizeInteractions",
+       "skipFingerprintInjection",
+       "autoCaptchaSolving"
+      ],
+      "type": "object"
+     },
      "stealthConfig": {
       "additionalProperties": false,
-      "description": "Stealth configuration for the session",
+      "deprecated": true,
+      "description": "Deprecated. Read `stealth` instead; this field is removed on 2027-03-09.",
       "properties": {
        "autoCaptchaSolving": {
         "description": "When true, captchas will be automatically solved when detected. When false, use the solve endpoints to manually initiate solving.",
         "type": "boolean"
        },
        "humanizeInteractions": {
-        "description": "This flag will make the browser act more human-like by moving the mouse in a more natural way",
+        "description": "This flag will make the browser act more human-like by moving the mouse in a more natural way. Defaults to true.",
         "type": "boolean"
        },
        "skipFingerprintInjection": {
-        "description": "This flag will skip the fingerprint generation for the session.",
+        "description": "Skips fingerprint injection for the session.",
         "type": "boolean"
        }
       },
@@ -3814,7 +3867,8 @@
      "proxySource",
      "proxyBytesUsed",
      "optimizeBandwidth",
-     "browserMode"
+     "browserMode",
+     "stealth"
     ],
     "title": "sessionResponse",
     "type": "object",
@@ -4070,20 +4124,45 @@
          ],
          "type": "string"
         },
+        "stealth": {
+         "additionalProperties": false,
+         "description": "The stealth settings the session ran with. `browserMode` says whether it used the Stealth browser.",
+         "properties": {
+          "autoCaptchaSolving": {
+           "description": "Solve CAPTCHAs as soon as they are detected; when false, start solving with the solve endpoints. Applies only when `solveCaptcha` is on. Default true.",
+           "type": "boolean"
+          },
+          "humanizeInteractions": {
+           "description": "Move the mouse and type the way a person does. Default true.",
+           "type": "boolean"
+          },
+          "skipFingerprintInjection": {
+           "description": "Apply no fingerprint, and launch without stealth instead of in the Stealth browser. Default false.",
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "humanizeInteractions",
+          "skipFingerprintInjection",
+          "autoCaptchaSolving"
+         ],
+         "type": "object"
+        },
         "stealthConfig": {
          "additionalProperties": false,
-         "description": "Stealth configuration for the session",
+         "deprecated": true,
+         "description": "Deprecated. Read `stealth` instead; this field is removed on 2027-03-09.",
          "properties": {
           "autoCaptchaSolving": {
            "description": "When true, captchas will be automatically solved when detected. When false, use the solve endpoints to manually initiate solving.",
            "type": "boolean"
           },
           "humanizeInteractions": {
-           "description": "This flag will make the browser act more human-like by moving the mouse in a more natural way",
+           "description": "This flag will make the browser act more human-like by moving the mouse in a more natural way. Defaults to true.",
            "type": "boolean"
           },
           "skipFingerprintInjection": {
-           "description": "This flag will skip the fingerprint generation for the session.",
+           "description": "Skips fingerprint injection for the session.",
            "type": "boolean"
           }
          },
@@ -4120,7 +4199,8 @@
         "proxySource",
         "proxyBytesUsed",
         "optimizeBandwidth",
-        "browserMode"
+        "browserMode",
+        "stealth"
        ],
        "type": "object"
       },
@@ -4537,8 +4617,19 @@
     }
    },
    "post": {
-    "description": "Creates a new session with the provided configuration.",
+    "description": "Creates a new session with the provided configuration. Send an Idempotency-Key header to make retries safe.",
     "operationId": "create_session",
+    "parameters": [
+     {
+      "description": "A unique value of 1-128 characters, the same on every retry of one create. A retry with the same key and body returns the first request's session, with 201 and the header `Idempotent-Replayed: true`. While the first request runs, a retry gets 409 `idempotency_in_progress` with Retry-After; the same key with a different body gets 422 `idempotency_key_reused`. Keys belong to your organization and are kept 24 hours.",
+      "in": "header",
+      "name": "idempotency-key",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
     "requestBody": {
      "content": {
       "application/json": {
@@ -4791,7 +4882,7 @@
    "url": "https://api.steel.dev"
   }
  ],
- "x-source-sha256": "d9f34259c6bc9b358ef92c9ab66b050690a239e7b1ac0bb24a021f1c669d5fe2",
+ "x-source-sha256": "07f844e20a7af1ce02acec78b326452be0ba602974e3709fe976b6aa46b51ea4",
  "x-trimmed-operations": [
   "post /v1/sessions",
   "get /v1/sessions",

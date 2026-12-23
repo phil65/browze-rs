@@ -21,6 +21,11 @@ fn session_json(id: &str, status: &str, metadata: Value) -> Value {
     json!({
         "id": id,
         "browserMode": "standard",
+        "stealth": {
+            "humanizeInteractions": false,
+            "skipFingerprintInjection": true,
+            "autoCaptchaSolving": false
+        },
         "createdAt": "2026-12-12T10:00:00Z",
         "creditsUsed": 0,
         "debugUrl": format!("https://api.steel.dev/v1/sessions/{id}/player?token={TOKEN}"),

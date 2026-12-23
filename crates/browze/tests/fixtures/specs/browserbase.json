@@ -184,6 +184,26 @@
       ],
       "type": "string"
      },
+     "riskPolicy": {
+      "description": "The navigation policy the Session ran under. Absent when the Session ran without a navigation policy.",
+      "properties": {
+       "id": {
+        "description": "The navigation policy's ID: the `browserSettings.riskPolicyId` you sent, or your project's default if you sent none.",
+        "format": "uuid",
+        "type": "string"
+       },
+       "version": {
+        "description": "The version of the policy the Session ran under. A policy starts at version 1 and each update makes the next one. A Session that recorded no version reports 1.",
+        "minimum": 1,
+        "type": "integer"
+       }
+      },
+      "required": [
+       "id",
+       "version"
+      ],
+      "type": "object"
+     },
      "size": {
       "description": "Size of the browser used for the session.",
       "enum": [
@@ -541,7 +561,7 @@
            },
            "size": {
             "default": "regular",
-            "description": "Size of the browser. Larger sizes provide more resources to improve performance for intensive tasks. Defaults to `regular`.",
+            "description": "Size of the browser. Larger sizes provide more resources to improve performance for intensive tasks. Defaults to `regular`. Browserbase records `large` and `xlarge` sessions as a single video of all tabs; see [Large and xlarge sessions](https://docs.browserbase.com/platform/browser/observability/session-replay#large-and-xlarge-sessions).",
             "enum": [
              "regular",
              "large",
@@ -558,16 +578,25 @@
             "type": "boolean"
            },
            "viewport": {
+            "description": "The page's size. Without one, a session's page is 2560x1440, or 1280x720 with Verified (384x696 for mobile, 800x1200 for tablet). A Verified session keeps a custom viewport, up to 3840x2160, only if Browserbase turns on custom viewports for your project; otherwise it gets its platform's default. Any session's viewport is at most 16384x16384.",
             "properties": {
              "height": {
-              "description": "The height of the browser.",
+              "description": "The height of the page in CSS pixels.",
+              "maximum": 16384,
+              "minimum": 1,
               "type": "integer"
              },
              "width": {
-              "description": "The width of the browser.",
+              "description": "The width of the page in CSS pixels.",
+              "maximum": 16384,
+              "minimum": 1,
               "type": "integer"
              }
             },
+            "required": [
+             "width",
+             "height"
+            ],
             "type": "object"
            }
           },
@@ -908,7 +937,7 @@
    "url": "https://api.browserbase.com"
   }
  ],
- "x-source-sha256": "e9d14760099cfd055277ac7bd3d1159396534501ca3495c8362cebfb9b0f01e0",
+ "x-source-sha256": "8160a357a3ece2fccf2d281f40726d7563f0ef2906fc92a44025c0cb699a4b28",
  "x-trimmed-operations": [
   "post /v1/sessions",
   "get /v1/sessions",
