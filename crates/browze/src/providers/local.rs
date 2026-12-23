@@ -806,24 +806,43 @@ fn read_tail(path: &Path) -> String {
     }
 }
 
-/// Copy a profile directory, skipping Chromium's lock files.
+/// Copy a profile directory, skipping Chromium's lock files. The profile may be in use: what
+/// the browser deletes while the copy runs is left out.
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
+    copy_entries(fs::read_dir(from)?, to)
+}
+
+fn copy_entries(entries: fs::ReadDir, to: &Path) -> Result<()> {
+    for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         if name.to_string_lossy().starts_with("Singleton") {
             continue;
         }
         let target = to.join(&name);
-        let kind = entry.file_type()?;
+        let Some(kind) = unless_gone(entry.file_type())? else {
+            continue;
+        };
         if kind.is_dir() {
-            copy_dir(&entry.path(), &target)?;
+            if let Some(children) = unless_gone(fs::read_dir(entry.path()))? {
+                fs::create_dir_all(&target)?;
+                copy_entries(children, &target)?;
+            }
         } else if kind.is_file() {
-            fs::copy(entry.path(), &target)?;
+            unless_gone(fs::copy(entry.path(), &target))?;
         }
     }
     Ok(())
+}
+
+/// `None` when the file or directory no longer exists.
+fn unless_gone<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Spawn `sh` waiting on a pipe from this process; when the pipe closes (this process exited),
@@ -857,6 +876,46 @@ fn spawn_watchdog(_pgid: u32, _run_dir: &Path) -> Option<(Child, ChildStdin)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_dir_skips_what_vanishes_meanwhile() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = tempfile::tempdir().unwrap();
+        let from = root.path().join("from");
+        fs::create_dir_all(from.join("sub")).unwrap();
+        fs::write(from.join("sub/kept"), "kept").unwrap();
+        fs::write(from.join("SingletonLock"), "").unwrap();
+        let done = AtomicBool::new(false);
+        let failed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    for i in 0..20 {
+                        let dir = from.join(format!("cache{i}"));
+                        fs::create_dir_all(&dir).unwrap();
+                        fs::write(dir.join("entry"), "x").unwrap();
+                        fs::write(from.join(format!("file{i}")), "x").unwrap();
+                    }
+                    for i in 0..20 {
+                        fs::remove_dir_all(from.join(format!("cache{i}"))).unwrap();
+                        fs::remove_file(from.join(format!("file{i}"))).unwrap();
+                    }
+                }
+            });
+            let failed = (0..200).find_map(|i| {
+                let to = root.path().join(format!("to{i}"));
+                copy_dir(&from, &to).err().or_else(|| {
+                    assert_eq!(fs::read_to_string(to.join("sub/kept")).unwrap(), "kept");
+                    assert!(!to.join("SingletonLock").exists());
+                    None
+                })
+            });
+            done.store(true, Ordering::Relaxed);
+            failed
+        });
+        assert!(failed.is_none(), "{failed:?}");
+        assert!(copy_dir(&root.path().join("missing"), &root.path().join("to")).is_err());
+    }
 
     #[test]
     fn devtools_port_file_is_parsed() {
