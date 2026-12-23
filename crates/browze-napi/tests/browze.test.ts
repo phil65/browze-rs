@@ -106,7 +106,7 @@ describe("steel (mocked)", () => {
     const posts = seen.filter((s) => s.method === "POST").length;
     const b = browsers();
     await expect(b.launch({ startUrl: "https://example.com" })).rejects.toThrow("[unsupported]");
-    expect(() => b.validate({ stealth: true })).toThrow("[unsupported]");
+    expect(() => b.validate({ keepAlive: false })).toThrow("[unsupported]");
     await expect(b.launch({ region: "mars-1" })).rejects.toThrow("[invalid_option]");
     await expect(b.launch({ proxy: { type: "teleport" } as any })).rejects.toThrow("proxy");
     expect(seen.filter((s) => s.method === "POST").length).toBe(posts);

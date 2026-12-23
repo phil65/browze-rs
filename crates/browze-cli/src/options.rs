@@ -51,7 +51,7 @@ pub struct SessionArgs {
     /// Force direct egress (no proxy).
     #[arg(long, conflicts_with_all = ["managed_proxy", "proxy_country"])]
     pub no_proxy: bool,
-    /// Stealth / fingerprinting (true/false). Never on by default.
+    /// Stealth / fingerprinting (true/false). Left to the provider by default.
     #[arg(long, value_name = "BOOL")]
     pub stealth: Option<bool>,
     /// Captcha solving (true/false). Never on by default.

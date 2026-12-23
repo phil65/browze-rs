@@ -31,6 +31,7 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(259_200);
 const MAX_TAGS: usize = 50;
 const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 20;
+const NEXT_PAGE_HEADER: &str = "X-Next-Page-Token";
 
 pub static CAPABILITIES: Capabilities = Capabilities {
     live_view: LiveViewSupport::InteractiveAndReadOnly,
@@ -240,30 +241,35 @@ impl BrowserProvider for KernelProvider {
     async fn list_sessions(&self, filter: &ListFilter) -> Result<Vec<Session>> {
         let wanted = filter.limit.unwrap_or(usize::MAX);
         let mut out = Vec::new();
-        for page in 0..MAX_PAGES {
+        let mut token: Option<String> = None;
+        for _ in 0..MAX_PAGES {
             let mut query = vec![
                 (
                     "status".to_string(),
                     if filter.active_only { "active" } else { "all" }.to_string(),
                 ),
                 ("limit".into(), PAGE_SIZE.to_string()),
-                ("offset".into(), (page * PAGE_SIZE).to_string()),
             ];
             for (k, v) in &filter.labels {
                 query.push((format!("tags[{k}]"), v.clone()));
             }
-            let resp = self.http.get("browsers", &query).await?;
-            let items = resp.as_array().cloned().unwrap_or_default();
-            let count = items.len();
-            for item in items {
+            if let Some(token) = token.take() {
+                query.push(("page_token".into(), token));
+            }
+            let (resp, next) = self
+                .http
+                .get_with_header("browsers", &query, NEXT_PAGE_HEADER)
+                .await?;
+            for item in resp.as_array().cloned().unwrap_or_default() {
                 let session = Self::map_session(item)?;
                 if filter.matches(&session) {
                     out.push(session);
                 }
             }
-            if count < PAGE_SIZE || out.len() >= wanted {
+            if next.is_none() || out.len() >= wanted {
                 break;
             }
+            token = next;
         }
         out.truncate(wanted);
         Ok(out)

@@ -14,7 +14,7 @@ started; [the table of providers](providers.md) shows which has what.
 | `headless` | `headless` | `--headless` | |
 | `region` | `region` | `--region` | |
 | `proxy` | `proxy` | `--managed-proxy`, `--proxy-country`, `--proxy-server`, `--no-proxy`, ... | see below |
-| `stealth` | `stealth` | `--stealth` | never on by default |
+| `stealth` | `stealth` | `--stealth` | left out by default (Steel then turns it on for verified organizations) |
 | `solve_captchas` | `solveCaptchas` | `--solve-captchas` | never on by default |
 | `profile`, `profile_id` | `profile`, `profileId` | `--profile`, `--profile-id` | load a [profile](#profiles) |
 | `persist_profile` | `persistProfile` | `--persist-profile` | save the state to the profile |

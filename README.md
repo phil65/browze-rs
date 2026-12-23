@@ -184,7 +184,7 @@ MCP Registry name: `mcp-name: io.github.phil65/browze`
 | `profile_create` / `profile_list` | yes / yes | no / yes | yes / no | yes / yes |
 | `profile_from_session` (persist a new profile) | no | yes | no | no |
 | `managed_proxy_geo` / `custom_proxy` | no / yes (no credentials) | yes / yes | yes / yes | no / no |
-| `stealth` | no | no | yes (`verified`) | yes |
+| `stealth` | no | yes (hosted only) | yes (`verified`) | yes |
 | `captcha_solving` | no | yes | yes | yes |
 | `headless_choice` | yes (default headless) | yes | no | yes |
 | `viewport` | yes | yes | yes | yes |

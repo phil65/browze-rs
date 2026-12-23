@@ -93,6 +93,7 @@ fn request_bodies_match_the_spec() {
             city: Some("berlin".into()),
         })
         .with_solve_captchas(true)
+        .with_stealth(true)
         .with_profile(ProfileUse::id("2b5f0c58-8e7a-4f3e-9a0e-0a3b7c2d1e4f", true))
         .with_record(false)
         .with_extension("ext-1")
@@ -101,6 +102,7 @@ fn request_bodies_match_the_spec() {
     spec.check_request("post", "/v1/sessions", &body);
     assert_eq!(body["timeout"], 600_000);
     assert_eq!(body["inactivityTimeout"], 90_000);
+    assert_eq!(body["stealth"], true);
     assert_eq!(body["useProxy"]["geolocation"]["country"], "DE");
 
     let custom = SessionOptions::default().with_proxy(Proxy::Custom {
@@ -113,6 +115,8 @@ fn request_bodies_match_the_spec() {
     assert_eq!(body["proxyUrl"], "http://u:p@proxy.example:8080/");
     // Library default lifetime.
     assert_eq!(body["timeout"], 300_000);
+    // Left to Steel, which decides by organization.
+    assert!(body.get("stealth").is_none());
 }
 
 #[tokio::test]
@@ -284,7 +288,6 @@ async fn unsupported_options_fail_before_any_request() {
             SessionOptions::default().with_start_url("https://example.com"),
             "start_url",
         ),
-        (SessionOptions::default().with_stealth(true), "stealth"),
         (
             SessionOptions::default().with_keep_alive(false),
             "keep_alive",

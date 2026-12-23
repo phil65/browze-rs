@@ -12,7 +12,7 @@ use browze::{
 use common::Spec;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
-use wiremock::matchers::{body_json, header, method, path, query_param};
+use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ID: &str = "kb-123";
@@ -91,6 +91,35 @@ fn fixtures_and_bodies_match_the_spec() {
         &json!({"scope": "read"}),
     );
     spec.check_request("post", "/profiles", &json!({"name": "work"}));
+}
+
+#[tokio::test]
+async fn sessions_are_paged_by_token() {
+    let server = MockServer::start().await;
+    let page =
+        |id: &str| ResponseTemplate::new(200).set_body_json(json!([browser_json(id, json!({}))]));
+    // A short page is not the last one while there is a token.
+    Mock::given(method("GET"))
+        .and(path("/browsers"))
+        .and(query_param_is_missing("page_token"))
+        .and(query_param_is_missing("offset"))
+        .respond_with(page("one").insert_header("X-Next-Page-Token", "t+2/="))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/browsers"))
+        .and(query_param("page_token", "t+2/="))
+        .respond_with(page("two"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let listed = browsers(&server)
+        .list_sessions(&ListFilter::active())
+        .await
+        .unwrap();
+    let ids: Vec<_> = listed.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["one", "two"]);
 }
 
 #[tokio::test]

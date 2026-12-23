@@ -124,6 +124,18 @@ impl HttpClient {
         query: &[(String, String)],
         body: Option<&Value>,
     ) -> Result<Value> {
+        let (value, _) = self.request_with_headers(method, path, query, body).await?;
+        Ok(value)
+    }
+
+    /// Like [`Self::request`], with the response headers (some providers paginate there).
+    async fn request_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<&Value>,
+    ) -> Result<(Value, HeaderMap)> {
         let url = format!("{}/{}", self.base, path.trim_start_matches('/'));
         let retry = method == Method::GET;
         let mut attempt = 0;
@@ -140,13 +152,15 @@ impl HttpClient {
             let resp = req.send().await?;
             let status = resp.status();
             if status.is_success() {
+                let headers = resp.headers().clone();
                 let text = resp.text().await?;
                 if text.trim().is_empty() {
-                    return Ok(Value::Null);
+                    return Ok((Value::Null, headers));
                 }
-                return serde_json::from_str(&text).map_err(|e| {
+                let value = serde_json::from_str(&text).map_err(|e| {
                     Error::decode(format!("{} response of {method} {path}", self.provider), e)
-                });
+                })?;
+                return Ok((value, headers));
             }
             let retry_after = parse_retry_after(resp.headers());
             let transient = matches!(
@@ -171,6 +185,25 @@ impl HttpClient {
 
     pub(crate) async fn get(&self, path: &str, query: &[(String, String)]) -> Result<Value> {
         self.request(Method::GET, path, query, None).await
+    }
+
+    /// `GET` with the value of the response header `header` (`None` when absent or empty).
+    #[allow(dead_code)] // used by some provider features only
+    pub(crate) async fn get_with_header(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        header: &str,
+    ) -> Result<(Value, Option<String>)> {
+        let (value, headers) = self
+            .request_with_headers(Method::GET, path, query, None)
+            .await?;
+        let found = headers
+            .get(header)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        Ok((value, found))
     }
 
     pub(crate) async fn post(&self, path: &str, body: &Value) -> Result<Value> {

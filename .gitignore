@@ -16,3 +16,7 @@ dist/
 # Docs build (zensical)
 /site/
 /.cache/
+
+# napi build leftovers
+.napi-rs-filesystem-*.swp
+.*.napi-stage-*/

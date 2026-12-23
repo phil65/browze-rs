@@ -53,7 +53,7 @@ pub static CAPABILITIES: Capabilities = Capabilities {
     profile_from_session: true,
     managed_proxy_geo: true,
     custom_proxy: true,
-    stealth: false,
+    stealth: true,
     captcha_solving: true,
     headless_choice: true,
     viewport: true,
@@ -143,6 +143,9 @@ impl SteelProvider {
                 body.insert("useProxy".into(), json!(false));
             }
             None => {}
+        }
+        if let Some(stealth) = opts.stealth {
+            body.insert("stealth".into(), json!(stealth));
         }
         if let Some(solve) = opts.solve_captchas {
             body.insert("solveCaptcha".into(), json!(solve));

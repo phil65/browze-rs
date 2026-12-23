@@ -180,7 +180,7 @@ async def test_unsupported_options_raise_before_any_request(steel: MockSteel) ->
     with pytest.raises(bz.UnsupportedError):
         await browsers.launch(start_url="https://example.com")
     with pytest.raises(bz.UnsupportedError):
-        browsers.validate(stealth=True)
+        browsers.validate(keep_alive=False)
     with pytest.raises(bz.InvalidOptionError):
         await browsers.launch(region="mars-1")
     with pytest.raises(TypeError):
