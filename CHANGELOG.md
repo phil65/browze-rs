@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 (2026-12-23)
+
+- Steel: the `stealth` option (hosted Steel only; left out, Steel turns it on for verified organizations).
+- Kernel: sessions are listed with page tokens, as Kernel deprecated `offset`.
+- Updated dependencies (`rmcp` 3.17, `napi` 3.18, `tokio` 1.55).
+
 ## 0.1.0 (2026-12-18)
 
 - Renamed from the working name `browserharbor` to `browze` before the first release: crates
