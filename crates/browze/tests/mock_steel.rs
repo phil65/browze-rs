@@ -479,6 +479,44 @@ async fn dropped_guard_closes_in_the_background() {
 }
 
 #[tokio::test]
+async fn cancelled_launch_closes_the_session() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions"))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(session_json(ID, "live", json!({})))
+                .set_delay(Duration::from_millis(500)),
+        )
+        .mount(&server)
+        .await;
+    let release = format!("/v1/sessions/{ID}/release");
+    Mock::given(method("POST"))
+        .and(path(release.clone()))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"success": true, "message": "ok"})),
+        )
+        .mount(&server)
+        .await;
+    let received = async |p: &str| {
+        for _ in 0..500 {
+            if !requests(&server, "POST", p).await.is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no POST {p}");
+    };
+    let b = browsers(&server);
+    let options = SessionOptions::default();
+    tokio::select! {
+        _ = b.launch(&options) => {}
+        () = received("/v1/sessions") => {}
+    }
+    received(&release).await;
+}
+
+#[tokio::test]
 async fn detached_guard_is_left_running() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

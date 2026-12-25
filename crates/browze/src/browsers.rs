@@ -11,6 +11,7 @@ use reqwest::Method;
 use secrecy::SecretString;
 use serde_json::Value;
 use tokio::sync::Mutex;
+use tracing::Instrument;
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -148,9 +149,32 @@ impl Browsers {
 
     /// Start a session and return a guard that closes it when dropped (best effort, with a
     /// warning) and on [`SessionGuard::close`].
+    ///
+    /// If the future is dropped while the provider starts the browser, the session is closed as
+    /// soon as the provider has answered (this needs the Tokio runtime to keep running).
     pub async fn launch(&self, opts: &SessionOptions) -> Result<SessionGuard> {
-        let session = self.create_session(opts).await?;
-        Ok(SessionGuard::new(self.inner.clone(), session))
+        let browsers = self.clone();
+        let opts = opts.clone();
+        let start = async move {
+            let session = browsers.create_session(&opts).await?;
+            Ok(SessionGuard::new(browsers.inner, session))
+        };
+        // Dropping a launch of the local provider stops its browser at once.
+        if self.kind() == ProviderKind::Local {
+            return start.await;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return start.await;
+        };
+        // A task of its own: it goes on when the caller is cancelled, and the guard that nobody
+        // takes then closes the session.
+        match runtime.spawn(start.in_current_span()).await {
+            Ok(result) => result,
+            Err(err) => match err.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(err) => Err(Error::Launch(err.to_string())),
+            },
+        }
     }
 
     /// Start a session without a guard: you must close it yourself.

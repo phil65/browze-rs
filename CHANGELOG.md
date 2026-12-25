@@ -5,6 +5,8 @@
 - `SessionGuard::close()`: a close that is cancelled (`asyncio.wait_for`, for example) no longer
   counts as done, so closing again or dropping the session still releases it. A second `close()` that runs
   at the same time waits for the first one.
+- `launch()` of a hosted session: when it is cancelled while the provider starts the browser, the session is
+  closed as soon as the provider has answered, instead of running until its timeout.
 
 ## 0.2.0 (2026-12-23)
 
