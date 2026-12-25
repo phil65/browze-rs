@@ -11,6 +11,8 @@
   its timeout.
 - MCP server: on Ctrl-C / SIGTERM it waits for running `create_session` calls (up to 30 seconds) and
   closes their sessions too.
+- Local: launching a profile that was used before returns the CDP URL of the new browser, not of the
+  previous one, and a throw-away copy no longer that of the browser using the profile.
 
 ## 0.2.0 (2026-12-23)
 

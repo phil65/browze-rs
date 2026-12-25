@@ -189,6 +189,47 @@ async fn persistent_profiles_are_directories() {
     ));
 }
 
+/// Chromium leaves its `DevToolsActivePort` file in the profile when it exits.
+#[tokio::test]
+async fn a_used_profile_returns_the_url_of_the_new_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let persistent = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    let first = browsers.launch(&persistent).await.unwrap();
+    first.close().await.unwrap();
+
+    let second = browsers.launch(&persistent).await.unwrap();
+    assert_ne!(first.cdp_url(), second.cdp_url());
+    let copy = browsers
+        .launch(&SessionOptions::default().with_profile(ProfileUse::name("work", false)))
+        .await
+        .unwrap();
+    assert_ne!(copy.cdp_url(), second.cdp_url());
+    for session in [&second, &copy] {
+        let url = session.cdp_url().unwrap().to_string();
+        tokio::task::spawn_blocking(move || cdp_browser_version(&url))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    // As from another process: the profile is in use, but this provider does not know it.
+    let other = Browsers::open(
+        ProviderKind::Local,
+        local_options(Some(dir.path())).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        other.launch(&persistent).await,
+        Err(Error::Launch(_))
+    ));
+    copy.close().await.unwrap();
+    second.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn unsupported_local_options() {
     let browsers = Browsers::open(ProviderKind::Local, ClientOptions::default()).unwrap();

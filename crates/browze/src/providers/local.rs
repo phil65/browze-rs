@@ -38,6 +38,8 @@ pub const CHROME_PATH_ENV: &str = "CHROME_PATH";
 const DEFAULT_LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 const GRACEFUL_STOP: Duration = Duration::from_secs(3);
 const DROP_STOP: Duration = Duration::from_millis(1000);
+/// Chromium writes its debugging port and path to this file in the user-data-dir.
+const DEVTOOLS_PORT_FILE: &str = "DevToolsActivePort";
 
 pub static CHROMIUM_CAPABILITIES: Capabilities = Capabilities {
     live_view: LiveViewSupport::None,
@@ -448,6 +450,9 @@ impl LocalProvider {
             // signal the browser together with its helper processes.
             cmd.process_group(0);
         }
+        // Chromium leaves this file behind when it exits, and a profile that another process uses
+        // has that browser's: only what the new browser writes counts.
+        let previous_url = user_data_dir.as_deref().and_then(read_devtools_port);
         let child = cmd
             .spawn()
             .map_err(|e| Error::Launch(format!("cannot start {}: {e}", binary.display())))?;
@@ -477,7 +482,9 @@ impl LocalProvider {
                 )));
             }
             let found = match (&user_data_dir, port) {
-                (Some(dir), _) => read_devtools_port(dir),
+                (Some(dir), _) => {
+                    read_devtools_port(dir).filter(|url| previous_url.as_ref() != Some(url))
+                }
                 (None, Some(port)) => probe_lightpanda(port).await,
                 (None, None) => None,
             };
@@ -764,7 +771,7 @@ fn local_profile(name: &str, path: &Path) -> Profile {
 
 /// `ws://127.0.0.1:<port><path>` from Chromium's `DevToolsActivePort` file.
 fn read_devtools_port(user_data_dir: &Path) -> Option<String> {
-    let content = fs::read_to_string(user_data_dir.join("DevToolsActivePort")).ok()?;
+    let content = fs::read_to_string(user_data_dir.join(DEVTOOLS_PORT_FILE)).ok()?;
     let mut lines = content.lines();
     let port: u16 = lines.next()?.trim().parse().ok()?;
     let path = lines.next()?.trim();
@@ -806,7 +813,7 @@ fn read_tail(path: &Path) -> String {
     }
 }
 
-/// Copy a profile directory, skipping Chromium's lock files. The profile may be in use: what
+/// Copy a profile directory, skipping Chromium's lock files and debugging port. The profile may be in use: what
 /// the browser deletes while the copy runs is left out.
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
@@ -817,7 +824,7 @@ fn copy_entries(entries: fs::ReadDir, to: &Path) -> Result<()> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with("Singleton") {
+        if name.to_string_lossy().starts_with("Singleton") || name == DEVTOOLS_PORT_FILE {
             continue;
         }
         let target = to.join(&name);
@@ -886,6 +893,7 @@ mod tests {
         fs::create_dir_all(from.join("sub")).unwrap();
         fs::write(from.join("sub/kept"), "kept").unwrap();
         fs::write(from.join("SingletonLock"), "").unwrap();
+        fs::write(from.join(DEVTOOLS_PORT_FILE), "").unwrap();
         let done = AtomicBool::new(false);
         let failed = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -914,6 +922,7 @@ mod tests {
             failed
         });
         assert!(failed.is_none(), "{failed:?}");
+        assert!(!root.path().join("to0").join(DEVTOOLS_PORT_FILE).exists());
         assert!(copy_dir(&root.path().join("missing"), &root.path().join("to")).is_err());
     }
 
