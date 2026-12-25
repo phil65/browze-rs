@@ -1,12 +1,13 @@
 //! Stdio MCP server: session management tools for agents.
 //!
-//! Sessions created through `create_session` are closed when the server stops (stdin EOF),
-//! unless they were created with `keep: true`. `get_session` / `list_sessions` redact the CDP
-//! and live-view URLs unless `reveal` is set; `create_session` returns them, since handing the
-//! CDP URL to a browser-automation tool is its purpose.
+//! Sessions created through `create_session` are closed when the server stops (stdin EOF or a
+//! signal), unless they were created with `keep: true`. `get_session` / `list_sessions` redact
+//! the CDP and live-view URLs unless `reveal` is set; `create_session` returns them, since
+//! handing the CDP URL to a browser-automation tool is its purpose.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
 use browze::{Browsers, ExposeSecret, ListFilter, LiveViewMode, SessionGuard};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -16,9 +17,12 @@ use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt, tool, tool_handler,
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::options::{SessionArgs, parse_labels};
+
+/// How long the shutdown waits for sessions that are being started.
+const LAUNCH_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -84,6 +88,8 @@ pub struct EmptyParam {}
 pub struct BrowzeMcp {
     browsers: Browsers,
     owned: Arc<Mutex<HashMap<String, Arc<SessionGuard>>>>,
+    /// Read-locked by each running `create_session` until its session is in `owned`.
+    launching: Arc<RwLock<()>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -107,6 +113,7 @@ impl BrowzeMcp {
         Self {
             browsers,
             owned: Arc::new(Mutex::new(HashMap::new())),
+            launching: Arc::new(RwLock::new(())),
             tool_router: Self::tool_router(),
         }
     }
@@ -115,8 +122,13 @@ impl BrowzeMcp {
         self.tool_router.list_all()
     }
 
-    /// Close the sessions this server created (and did not keep). Returns their ids.
+    /// Close the sessions this server created (and did not keep), also those that are being
+    /// started. Returns their ids.
     pub async fn close_owned(&self) -> Vec<String> {
+        let no_launches = tokio::time::timeout(LAUNCH_GRACE, self.launching.write()).await;
+        if no_launches.is_err() {
+            tracing::warn!("a session is still being started; it is not closed");
+        }
         let guards: Vec<Arc<SessionGuard>> =
             self.owned.lock().await.drain().map(|(_, g)| g).collect();
         let mut closed = Vec::new();
@@ -158,6 +170,7 @@ impl BrowzeMcp {
         Parameters(p): Parameters<CreateSessionParam>,
     ) -> Result<String, McpError> {
         let opts = p.options.to_options().map_err(err)?;
+        let _launching = self.launching.read().await;
         let guard = self.browsers.launch(&opts).await.map_err(err)?;
         let out = guard.session().to_json(true);
         if p.keep {
@@ -303,7 +316,7 @@ impl ServerHandler for BrowzeMcp {
     }
 }
 
-/// Serve on stdio until EOF, then close the sessions this server created.
+/// Serve on stdio until EOF or a signal, then close the sessions this server created.
 pub async fn serve_stdio(
     browsers: Browsers,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

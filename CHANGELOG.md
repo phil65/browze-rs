@@ -7,6 +7,8 @@
   at the same time waits for the first one.
 - `launch()` of a hosted session: when it is cancelled while the provider starts the browser, the session is
   closed as soon as the provider has answered, instead of running until its timeout.
+- MCP server: on Ctrl-C / SIGTERM it waits for running `create_session` calls (up to 30 seconds) and
+  closes their sessions too.
 
 ## 0.2.0 (2026-12-23)
 
