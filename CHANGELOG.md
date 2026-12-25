@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `SessionGuard::close()`: a close that is cancelled (`asyncio.wait_for`, for example) no longer
+  counts as done, so closing again or dropping the session still releases it. A second `close()` that runs
+  at the same time waits for the first one.
+
 ## 0.2.0 (2026-12-23)
 
 - Steel: the `stealth` option (hosted Steel only; left out, Steel turns it on for verified organizations).

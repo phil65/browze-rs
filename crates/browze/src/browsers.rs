@@ -10,6 +10,7 @@ use std::time::Duration;
 use reqwest::Method;
 use secrecy::SecretString;
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -276,6 +277,8 @@ pub struct SessionGuard {
     provider: Arc<dyn BrowserProvider>,
     session: Session,
     closed: AtomicBool,
+    /// Held while a close is running: a second caller waits for its result.
+    closing: Mutex<()>,
     detached: AtomicBool,
 }
 
@@ -303,6 +306,7 @@ impl SessionGuard {
             provider,
             session,
             closed: AtomicBool::new(false),
+            closing: Mutex::new(()),
             detached: AtomicBool::new(false),
         }
     }
@@ -321,11 +325,19 @@ impl SessionGuard {
     }
 
     /// Close the session. Idempotent; a session that already ended (timed out, released
-    /// elsewhere, gone) counts as closed.
+    /// elsewhere, gone) counts as closed. If the future is dropped before it finishes, the
+    /// session still counts as open: close it again, or let the drop of the guard do it.
     pub async fn close(&self) -> Result<()> {
-        if self.closed.swap(true, Ordering::SeqCst) {
+        let _closing = self.closing.lock().await;
+        if self.is_closed() {
             return Ok(());
         }
+        self.close_at_provider().await?;
+        self.closed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn close_at_provider(&self) -> Result<()> {
         let Err(err) = self.provider.close_session(&self.session.id).await else {
             return Ok(());
         };
@@ -336,10 +348,7 @@ impl SessionGuard {
         match self.provider.get_session(&self.session.id).await {
             Ok(current) if !current.status.is_active() => Ok(()),
             Err(Error::NotFound(_)) => Ok(()),
-            _ => {
-                self.closed.store(false, Ordering::SeqCst);
-                Err(err)
-            }
+            _ => Err(err),
         }
     }
 
