@@ -8,6 +8,8 @@ import importlib.metadata
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -284,6 +286,23 @@ def test_cli_entry_point_and_command_name() -> None:
         if ep.group == "console_scripts"
     ]
     assert scripts == ["browze"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends a POSIX signal")
+def test_ctrl_c_ends_the_command_during_a_request() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as server:  # accepts, never answers
+        url = f"http://127.0.0.1:{server.getsockname()[1]}"
+        args = ["-p", "steel", "--base-url", url, "session", "list"]
+        process = subprocess.Popen([sys.executable, "-m", "browze_rs", *args])
+        try:
+            server.settimeout(20)
+            connection, _ = server.accept()
+            with connection:
+                process.send_signal(signal.SIGINT)
+                assert process.wait(5) == -signal.SIGINT
+        finally:
+            process.kill()
+            process.wait()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the exit watchdog is Unix-only")
