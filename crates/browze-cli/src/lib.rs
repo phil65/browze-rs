@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use browze::{
     Browsers, ClientOptions, Error, ListFilter, LiveViewMode, LocalEngine, LocalOptions, Profile,
-    ProfileRef, ProviderKind, Session, SessionGuard,
+    ProfileRef, ProviderKind, Session, SessionGuard, SessionStatus,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
@@ -193,7 +193,7 @@ pub enum SessionCommand {
         #[arg(long)]
         reveal: bool,
     },
-    /// Close sessions.
+    /// Close sessions. One that cannot be closed does not keep the others from being closed.
     Close {
         #[arg(required = true)]
         ids: Vec<String>,
@@ -614,15 +614,62 @@ async fn run_session(global: &GlobalArgs, cmd: SessionCommand) -> Result<(), Err
             Ok(())
         }
         SessionCommand::Close { ids } => {
-            for id in &ids {
-                browsers.close_session(id).await?;
+            let (mut closed, mut gone, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+            let mut first_error = None;
+            for id in ids {
+                let result = browsers.close_session(&id).await;
+                // The providers answer the close of an ended session differently, some with the
+                // 404 that a wrong id or address gets too: ask whether they know that it ended.
+                let ended = result.is_err()
+                    && browsers.get_session(&id).await.is_ok_and(|s| {
+                        matches!(
+                            s.status,
+                            SessionStatus::Stopped
+                                | SessionStatus::TimedOut
+                                | SessionStatus::Failed
+                        )
+                    });
+                match result {
+                    Ok(()) => {
+                        if !json {
+                            println!("closed {id}");
+                        }
+                        closed.push(id);
+                    }
+                    Err(_) if ended => {
+                        if !json {
+                            println!("{id} is already gone");
+                        }
+                        gone.push(id);
+                    }
+                    Err(err) => {
+                        if !json {
+                            let hint = match err {
+                                Error::NotFound(_) => {
+                                    " (wrong id, provider or --base-url, or it ended and the provider does not say so)"
+                                }
+                                _ => "",
+                            };
+                            eprintln!("cannot close {id}: {err}{hint}");
+                        }
+                        failed.push(serde_json::json!({
+                            "id": id, "kind": err.kind(), "message": err.to_string(),
+                        }));
+                        first_error.get_or_insert(err);
+                    }
+                }
             }
             if json {
-                print_json(&serde_json::json!({"closed": ids}));
-            } else {
-                ids.iter().for_each(|id| println!("closed {id}"));
+                let mut out = serde_json::json!({"closed": closed});
+                if !gone.is_empty() {
+                    out["already_gone"] = gone.into();
+                }
+                if !failed.is_empty() {
+                    out["failed"] = failed.into();
+                }
+                print_json(&out);
             }
-            Ok(())
+            first_error.map_or(Ok(()), Err)
         }
         SessionCommand::CloseAll {
             all,

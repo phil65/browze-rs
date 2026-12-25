@@ -145,6 +145,77 @@ async fn session_commands_against_mocked_steel() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn session_close_tries_every_id() {
+    let server = MockServer::start().await;
+    for (id, status) in [("gone", 404), ("broken", 500), ("s1", 200), ("s2", 200)] {
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/sessions/{id}/release")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({"message": "m"})))
+            .mount(&server)
+            .await;
+    }
+    let mut ended = steel_session("gone");
+    ended["status"] = json!("released");
+    Mock::given(method("GET"))
+        .and(path("/v1/sessions/gone"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(ended))
+        .mount(&server)
+        .await;
+    let base = server.uri();
+    let close = async |flags: &[&'static str], ids: &[&'static str]| {
+        let mut args = vec!["-p", "steel", "--api-key", "k", "--base-url"];
+        let base: &'static str = Box::leak(base.clone().into_boxed_str());
+        args.push(base);
+        args.extend(flags);
+        args.extend(["session", "close"]);
+        args.extend(ids);
+        tokio::task::spawn_blocking(move || run(&args))
+            .await
+            .unwrap()
+    };
+
+    let (code, out, err) = close(&[], &["gone", "broken", "s1", "s2"]).await;
+    assert_eq!(code, 1);
+    assert_eq!(out, "gone is already gone\nclosed s1\nclosed s2\n");
+    assert!(err.contains("cannot close broken: "), "{err}");
+
+    let (code, out, err) = close(&["--json"], &["s1", "broken", "gone"]).await;
+    assert_eq!(code, 1);
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["closed"], json!(["s1"]));
+    assert_eq!(out["already_gone"], json!(["gone"]));
+    assert_eq!(out["failed"][0]["id"], "broken");
+    assert_eq!(out["failed"][0]["kind"], "api");
+    let err: Value = serde_json::from_str(&err).unwrap();
+    assert_eq!(err["error"]["kind"], "api");
+
+    let (code, out, err) = close(&["--json"], &["gone", "s2"]).await;
+    assert_eq!((code, err.as_str()), (0, ""));
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out, json!({"closed": ["s2"], "already_gone": ["gone"]}));
+
+    // The provider does not know the id: a typing error must not look like a closed session.
+    let (code, out, err) = close(&[], &["typo", "s1"]).await;
+    assert_eq!((code, out.as_str()), (1, "closed s1\n"));
+    assert!(err.contains("cannot close typo: not found"), "{err}");
+    assert!(err.contains("(wrong id, provider or --base-url"), "{err}");
+
+    let (code, out, _) = close(&["--json"], &["typo"]).await;
+    assert_eq!(code, 1);
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["failed"][0]["kind"], "not_found");
+    assert!(out.get("already_gone").is_none());
+}
+
+/// A local session of another process is not known here, which does not mean that it has ended.
+#[test]
+fn session_close_of_an_unknown_local_session_fails() {
+    let (code, out, err) = run(&["-p", "local", "session", "close", "local-1"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.contains("cannot close local-1: not found"), "{err}");
+}
+
 #[test]
 fn providers_and_usage_errors() {
     let (code, out, _) = run(&["providers", "--json"]);
