@@ -301,7 +301,7 @@ pub struct SessionGuard {
     provider: Arc<dyn BrowserProvider>,
     session: Session,
     closed: AtomicBool,
-    /// Held while a close is running: a second caller waits for its result.
+    /// Held while a close is running: a second caller waits, and only tries itself if that failed.
     closing: Mutex<()>,
     detached: AtomicBool,
 }
@@ -351,6 +351,9 @@ impl SessionGuard {
     /// Close the session. Idempotent; a session that already ended (timed out, released
     /// elsewhere, gone) counts as closed. If the future is dropped before it finishes, the
     /// session still counts as open: close it again, or let the drop of the guard do it.
+    ///
+    /// Calls at the same time run one after the other: once one has closed the session, the others
+    /// return without a request; if it fails, the next one tries again.
     pub async fn close(&self) -> Result<()> {
         let _closing = self.closing.lock().await;
         if self.is_closed() {
