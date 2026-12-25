@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use browze::{Browsers, ExposeSecret, ListFilter, LiveViewMode, SessionGuard};
+use browze::{Browsers, Error, ExposeSecret, ListFilter, LiveViewMode, ProviderKind, SessionGuard};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig, Tool};
@@ -30,7 +30,8 @@ pub struct CreateSessionParam {
     /// Session options; unset = provider default. Unsupported options fail before anything is
     /// started.
     pub options: SessionArgs,
-    /// Keep the session running after this MCP server stops (default: close it).
+    /// Keep the session running after this MCP server stops (default: close it). Not for the
+    /// local provider, whose browsers always stop with the server.
     pub keep: bool,
 }
 
@@ -174,6 +175,9 @@ impl BrowzeMcp {
         Parameters(p): Parameters<CreateSessionParam>,
     ) -> Result<String, McpError> {
         let opts = p.options.to_options().map_err(err)?;
+        if p.keep && self.browsers.kind() == ProviderKind::Local {
+            return Err(err(Error::unsupported(ProviderKind::Local, "keep")));
+        }
         let _launching = self.launching.read().await;
         let guard = self.browsers.launch(&opts).await.map_err(err)?;
         let out = guard.session().to_json(true);

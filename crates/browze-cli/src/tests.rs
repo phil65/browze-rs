@@ -221,6 +221,23 @@ async fn mcp_tools_create_redact_and_clean_up() {
     assert_eq!(release_calls(&server).await, 1);
 }
 
+/// A local browser can't outlive the server: keeping it fails before anything starts.
+#[tokio::test]
+async fn mcp_keep_is_unsupported_for_local_browsers() {
+    let mut local = browze::LocalOptions::default();
+    local.binary = Some("/nonexistent".into());
+    let opts = ClientOptions::default().with_local(local);
+    let mcp = BrowzeMcp::new(Browsers::open(ProviderKind::Local, opts).unwrap());
+    let error = mcp
+        .create_session(Parameters(CreateSessionParam {
+            keep: true,
+            ..Default::default()
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(error.data.unwrap()["kind"], "unsupported");
+}
+
 #[tokio::test]
 async fn mcp_close_all_defaults_to_own_label() {
     let (server, browsers) = steel_mock().await;
