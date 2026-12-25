@@ -211,7 +211,7 @@ function alive(pid: number): boolean {
 describe("local", () => {
   const chrome = findChrome();
   test.skipIf(!chrome || process.platform === "win32")("browser lives with its session", async () => {
-    const b = open("local", { noSandbox: true });
+    const b = open("local", { noSandbox: true, launchTimeout: 60 });
     let pid = 0;
     {
       await using session: Session = await b.launch({ viewport: { width: 800, height: 600 } });
@@ -222,5 +222,5 @@ describe("local", () => {
     }
     expect(await waitFor(() => !alive(pid), 5000)).toBe(true);
     // A cold browser start on a CI runner plus the wait above exceed bun's 5 s default.
-  }, 30_000);
+  }, 90_000);
 });
