@@ -25,7 +25,7 @@ use crate::options::{SessionArgs, parse_labels};
 const LAUNCH_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CreateSessionParam {
     /// Session options; unset = provider default. Unsupported options fail before anything is
     /// started.
@@ -35,6 +35,7 @@ pub struct CreateSessionParam {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SessionIdParam {
     pub id: String,
     /// Include the CDP and live-view URLs (they contain access tokens).
@@ -43,7 +44,7 @@ pub struct SessionIdParam {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ListSessionsParam {
     /// Include stopped sessions.
     pub all: bool,
@@ -55,12 +56,13 @@ pub struct ListSessionsParam {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CloseSessionParam {
     pub id: String,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CloseAllParam {
     /// Close sessions with these labels ("key=value"). Default: the sessions this client
     /// started (its own label).
@@ -70,6 +72,7 @@ pub struct CloseAllParam {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LiveViewParam {
     pub id: String,
     #[serde(default)]
@@ -77,6 +80,7 @@ pub struct LiveViewParam {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileNameParam {
     pub name: String,
 }

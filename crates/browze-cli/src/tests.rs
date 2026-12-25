@@ -100,6 +100,28 @@ fn mcp_session_args_reject_unknown_fields() {
     assert_eq!(ok.options.max_duration, Some(60.0));
 }
 
+/// A misspelled or misplaced argument must not start a session with the defaults, or close more
+/// sessions than asked for.
+#[tokio::test]
+async fn mcp_tools_reject_unknown_arguments() {
+    for wrong in [json!({"max_duration": 60}), json!({"option": {}})] {
+        assert!(serde_json::from_value::<CreateSessionParam>(wrong).is_err());
+    }
+    assert!(serde_json::from_value::<CloseAllParam>(json!({"label": ["job=b"]})).is_err());
+
+    let (_server, browsers) = steel_mock().await;
+    for tool in BrowzeMcp::new(browsers).registered_tools() {
+        if tool
+            .input_schema
+            .get("properties")
+            .is_some_and(|p| p != &json!({}))
+        {
+            let more = tool.input_schema.get("additionalProperties");
+            assert_eq!(more, Some(&json!(false)), "{}", tool.name);
+        }
+    }
+}
+
 async fn steel_mock() -> (MockServer, Browsers) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
