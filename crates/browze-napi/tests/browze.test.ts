@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { type Session, open, version } from "../index.js";
 
 const TOKEN = "SECRET-TOKEN-123";
@@ -111,6 +111,30 @@ describe("steel (mocked)", () => {
     await expect(b.launch({ proxy: { type: "teleport" } as any })).rejects.toThrow("proxy");
     await expect(b.launch({ proxy: { type: "managed", countryCode: "DE" } as any })).rejects.toThrow("unknown field");
     expect(seen.filter((s) => s.method === "POST").length).toBe(posts);
+  });
+
+  test("unknown options reject before any request", async () => {
+    const requests = seen.length;
+    const b = browsers();
+    await expect(async () => b.launch({ max_duration: 60 } as any)).toThrow("unknown option 'max_duration'");
+    await expect(async () => b.createSession({ profile_id: "p" } as any)).toThrow("unknown option");
+    await expect(async () => b.listSessions({ label: {} } as any)).toThrow("unknown option 'label'");
+    expect(() => b.validate({ start_url: "https://example.com" } as any)).toThrow("unknown option");
+    expect(() => open("steel", { base_url: baseUrl, apiKey: "k" } as any)).toThrow("unknown option 'base_url'");
+    expect(seen.length).toBe(requests);
+  });
+
+  test("every documented option is known", async () => {
+    const types = readFileSync(new URL("../index.d.ts", import.meta.url), "utf8");
+    const unset = (name: string) => {
+      const body = types.split(`export interface ${name} {`)[1].split("\n}")[0];
+      const keys = [...body.matchAll(/^ {2}(\w+)\??:/gm)].map((m) => [m[1], undefined]);
+      expect(keys.length).toBeGreaterThan(2);
+      return Object.fromEntries(keys);
+    };
+    const b = open("steel", { ...unset("ClientOptions"), baseUrl, apiKey: "k" });
+    b.validate(unset("SessionOptions"));
+    expect(await b.listSessions(unset("ListFilter"))).toHaveLength(1);
   });
 
   test("proxy and extra", async () => {
