@@ -14,9 +14,10 @@
 - Local: launching a profile that was used before returns the CDP URL of the new browser, not of the
   previous one, and a throw-away copy no longer that of the browser using the profile.
 - Local: launches that run at the same time no longer share a persistent profile: the second one fails
-  with "in use", as documented.
+  with "in use", as documented. If the first one is being closed or was cancelled, the second one waits until
+  its browser has stopped.
 - Local: closing or dropping a session keeps the cookies of its last 30 seconds in a persistent profile
-  (Linux and macOS).
+  (Linux and macOS), also if a wrapper script starts the browser.
 
 ## 0.2.0 (2026-12-23)
 

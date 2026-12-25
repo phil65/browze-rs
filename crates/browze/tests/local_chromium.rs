@@ -267,6 +267,72 @@ async fn concurrent_launches_do_not_share_a_persistent_profile() {
     browsers.delete_profile(&profile).await.unwrap();
 }
 
+/// The caller of a cancelled launch does not notice when its browser has stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_can_be_launched_right_after_a_cancelled_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let persistent = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    for cancel_when_created in ["work", "work/DevToolsActivePort"] {
+        let launch = tokio::spawn({
+            let (browsers, persistent) = (browsers.clone(), persistent.clone());
+            async move { browsers.launch(&persistent).await.map(drop) }
+        });
+        let created = dir.path().join(cancel_when_created);
+        while !created.exists() && !launch.is_finished() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        launch.abort();
+        let session = browsers.launch(&persistent).await.unwrap();
+        let url = session.cdp_url().unwrap().to_string();
+        tokio::task::spawn_blocking(move || cdp_browser_version(&url))
+            .await
+            .unwrap()
+            .unwrap();
+        // The same for a close that nobody waits for.
+        tokio::spawn(async move { session.close().await });
+        browsers
+            .launch(&persistent)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir.path().join("work")).unwrap();
+    }
+}
+
+/// The browser gets the SIGTERM, not the script that started it.
+#[tokio::test]
+async fn a_browser_behind_a_wrapper_script_can_save_its_profile() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let binary = find_binary(&opts.local).unwrap();
+    let script = dir.path().join("browser.sh");
+    let exit_code = dir.path().join("exit-code");
+    let text = format!(
+        "#!/bin/sh\n\"{}\" \"$@\"\necho $? > \"{}\"\n",
+        binary.display(),
+        exit_code.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    opts.local.binary = Some(script);
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let persistent = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    let session = browsers.launch(&persistent).await.unwrap();
+    session.close().await.unwrap();
+    // Not written if the script or the browser was killed.
+    assert_eq!(std::fs::read_to_string(&exit_code).unwrap(), "0\n");
+}
+
 /// Chromium's network service writes cookies every 30 seconds and when the browser exits.
 #[tokio::test]
 async fn closing_a_session_keeps_fresh_cookies() {
