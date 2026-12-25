@@ -193,7 +193,7 @@ pub enum SessionCommand {
         #[arg(long)]
         reveal: bool,
     },
-    /// Close sessions.
+    /// Close sessions. One that cannot be closed does not keep the others from being closed.
     Close {
         #[arg(required = true)]
         ids: Vec<String>,
@@ -614,15 +614,46 @@ async fn run_session(global: &GlobalArgs, cmd: SessionCommand) -> Result<(), Err
             Ok(())
         }
         SessionCommand::Close { ids } => {
-            for id in &ids {
-                browsers.close_session(id).await?;
+            let (mut closed, mut gone, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+            let mut first_error = None;
+            for id in ids {
+                match browsers.close_session(&id).await {
+                    Ok(()) => {
+                        if !json {
+                            println!("closed {id}");
+                        }
+                        closed.push(id);
+                    }
+                    // Not for the local provider: it only knows the browsers of this process, so
+                    // the session may well be running in another one.
+                    Err(Error::NotFound(_)) if browsers.kind() != ProviderKind::Local => {
+                        if !json {
+                            println!("{id} is already gone");
+                        }
+                        gone.push(id);
+                    }
+                    Err(err) => {
+                        if !json {
+                            eprintln!("cannot close {id}: {err}");
+                        }
+                        failed.push(serde_json::json!({
+                            "id": id, "kind": err.kind(), "message": err.to_string(),
+                        }));
+                        first_error.get_or_insert(err);
+                    }
+                }
             }
             if json {
-                print_json(&serde_json::json!({"closed": ids}));
-            } else {
-                ids.iter().for_each(|id| println!("closed {id}"));
+                let mut out = serde_json::json!({"closed": closed});
+                if !gone.is_empty() {
+                    out["already_gone"] = gone.into();
+                }
+                if !failed.is_empty() {
+                    out["failed"] = failed.into();
+                }
+                print_json(&out);
             }
-            Ok(())
+            first_error.map_or(Ok(()), Err)
         }
         SessionCommand::CloseAll {
             all,

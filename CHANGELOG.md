@@ -11,6 +11,8 @@
   its timeout.
 - MCP server: on Ctrl-C / SIGTERM it waits for running `create_session` calls (up to 30 seconds) and
   closes their sessions too.
+- `browze session close ID...` tries every id, reports the result for each, and exits with 1 at the end if one
+  could not be closed. A hosted session that no longer exists is reported as already gone and is not an error.
 
 ## 0.2.0 (2026-12-23)
 
