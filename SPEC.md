@@ -246,12 +246,19 @@ impl SessionGuard {
 
 ### Local provider lifetime
 
-The browser runs in its own process group (`process_group(0)`). It is stopped (SIGTERM, then
-SIGKILL to the group) by `close`, by dropping its guard (synchronously, 1 s grace), by dropping
-the provider, by `max_duration`, and on Unix by a watchdog: `sh -c 'read; kill -KILL -- -PGID;
-rm -rf RUN_DIR'` whose stdin is a pipe held by this process, so any exit of the owner (including
-SIGKILL or `os._exit`) kills the browser and removes its temporary user-data-dir. Windows lacks
-the watchdog (PLAN.md).
+The browser runs in its own process group (`process_group(0)`). It is stopped (SIGTERM to the
+browser process, so that Chromium can write its profile, then SIGKILL to the group) by `close`, by
+dropping its guard (synchronously, 1 s grace), by dropping the provider, by `max_duration`, and on
+Unix by a watchdog: `sh -c 'read; kill -KILL -- -PGID; rm -rf RUN_DIR'` whose stdin is a pipe held
+by this process, so any exit of the owner (including SIGKILL or `os._exit`) kills the browser and
+removes its temporary user-data-dir. Windows lacks the watchdog (PLAN.md).
+
+If the started program is a wrapper script, the SIGTERM goes to the browser it runs, whose process id is in
+Chromium's `SingletonLock`.
+
+A persistent profile belongs to one session until its browser has stopped. A second launch fails with
+`InvalidOption` ("in use"), but if the browser is being stopped (also after a cancelled launch), it
+waits for that, up to 5 s.
 
 ## 7. Bindings, CLI and MCP
 

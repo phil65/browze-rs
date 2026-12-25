@@ -15,6 +15,8 @@ use browze::{
     SessionOptions, SessionStatus, Viewport,
 };
 use common::{cdp_browser_version, group_alive, pid_alive, wait_until};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const HELPER_ENV: &str = "BROWZE_TEST_CHILD";
 
@@ -187,6 +189,191 @@ async fn persistent_profiles_are_directories() {
             .await,
         Err(Error::InvalidOption { .. })
     ));
+}
+
+/// Chromium leaves its `DevToolsActivePort` file in the profile when it exits.
+#[tokio::test]
+async fn a_used_profile_returns_the_url_of_the_new_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let persistent = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    let first = browsers.launch(&persistent).await.unwrap();
+    first.close().await.unwrap();
+
+    let second = browsers.launch(&persistent).await.unwrap();
+    assert_ne!(first.cdp_url(), second.cdp_url());
+    let copy = browsers
+        .launch(&SessionOptions::default().with_profile(ProfileUse::name("work", false)))
+        .await
+        .unwrap();
+    assert_ne!(copy.cdp_url(), second.cdp_url());
+    for session in [&second, &copy] {
+        let url = session.cdp_url().unwrap().to_string();
+        tokio::task::spawn_blocking(move || cdp_browser_version(&url))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    // As from another process: the profile is in use, but this provider does not know it.
+    let other = Browsers::open(
+        ProviderKind::Local,
+        local_options(Some(dir.path())).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        other.launch(&persistent).await,
+        Err(Error::Launch(_))
+    ));
+    copy.close().await.unwrap();
+    second.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_launches_do_not_share_a_persistent_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let persistent = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    let profile = ProfileRef::Name("work".into());
+    // `join!` polls in order: the first launch is waiting for its browser when the others start.
+    let (first, second, deleted) = tokio::join!(
+        browsers.launch(&persistent),
+        browsers.launch(&persistent),
+        browsers.delete_profile(&profile),
+    );
+    let first = first.unwrap();
+    assert!(matches!(second, Err(Error::InvalidOption { .. })));
+    assert!(matches!(deleted, Err(Error::InvalidOption { .. })));
+    first.close().await.unwrap();
+
+    // The end of the session and a failed launch both free the profile.
+    let mut broken = local_options(Some(dir.path())).unwrap();
+    broken.local.binary = Some("false".into());
+    let broken = Browsers::open(ProviderKind::Local, broken).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            broken.launch(&persistent).await,
+            Err(Error::Launch(_))
+        ));
+    }
+    let again = browsers.launch(&persistent).await.unwrap();
+    again.close().await.unwrap();
+    browsers.delete_profile(&profile).await.unwrap();
+}
+
+/// The caller of a cancelled launch does not notice when its browser has stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_can_be_launched_right_after_a_cancelled_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let persistent = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    for cancel_when_created in ["work", "work/DevToolsActivePort"] {
+        let launch = tokio::spawn({
+            let (browsers, persistent) = (browsers.clone(), persistent.clone());
+            async move { browsers.launch(&persistent).await.map(drop) }
+        });
+        let created = dir.path().join(cancel_when_created);
+        while !created.exists() && !launch.is_finished() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        launch.abort();
+        let session = browsers.launch(&persistent).await.unwrap();
+        let url = session.cdp_url().unwrap().to_string();
+        tokio::task::spawn_blocking(move || cdp_browser_version(&url))
+            .await
+            .unwrap()
+            .unwrap();
+        // The same for a close that nobody waits for.
+        tokio::spawn(async move { session.close().await });
+        browsers
+            .launch(&persistent)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir.path().join("work")).unwrap();
+    }
+}
+
+/// The browser gets the SIGTERM, not the script that started it.
+#[tokio::test]
+async fn a_browser_behind_a_wrapper_script_can_save_its_profile() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let Some(mut opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let binary = find_binary(&opts.local).unwrap();
+    let script = dir.path().join("browser.sh");
+    let exit_code = dir.path().join("exit-code");
+    let text = format!(
+        "#!/bin/sh\n\"{}\" \"$@\"\necho $? > \"{}\"\n",
+        binary.display(),
+        exit_code.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    opts.local.binary = Some(script);
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let persistent = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    let session = browsers.launch(&persistent).await.unwrap();
+    session.close().await.unwrap();
+    // Not written if the script or the browser was killed.
+    assert_eq!(std::fs::read_to_string(&exit_code).unwrap(), "0\n");
+}
+
+/// Chromium's network service writes cookies every 30 seconds and when the browser exits.
+#[tokio::test]
+async fn closing_a_session_keeps_fresh_cookies() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let server = MockServer::start().await;
+    Mock::given(path("/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "login=1; Max-Age=86400")
+                .set_body_raw("<img src='/loaded'>", "text/html"),
+        )
+        .mount(&server)
+        .await;
+    // The cookies sent with the first request for `path` after `skip` requests in total.
+    let cookie = async |path: &str, skip: usize| {
+        for _ in 0..1500 {
+            let requests = server.received_requests().await.unwrap();
+            if let Some(r) = requests.iter().skip(skip).find(|r| r.url.path() == path) {
+                return r.headers.get("cookie").cloned();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no request for {path}");
+    };
+
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let options = SessionOptions::default()
+        .with_profile(ProfileUse::name("work", true))
+        .with_start_url(server.uri());
+    let session = browsers.launch(&options).await.unwrap();
+    // The page's second request shows that the cookie is set.
+    assert_eq!(cookie("/loaded", 0).await.unwrap(), "login=1");
+    session.close().await.unwrap();
+
+    let before = server.received_requests().await.unwrap().len();
+    let session = browsers.launch(&options).await.unwrap();
+    assert_eq!(cookie("/", before).await.unwrap(), "login=1");
+    session.close().await.unwrap();
 }
 
 #[tokio::test]
