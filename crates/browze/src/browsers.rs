@@ -10,6 +10,8 @@ use std::time::Duration;
 use reqwest::Method;
 use secrecy::SecretString;
 use serde_json::Value;
+use tokio::sync::Mutex;
+use tracing::Instrument;
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -147,9 +149,32 @@ impl Browsers {
 
     /// Start a session and return a guard that closes it when dropped (best effort, with a
     /// warning) and on [`SessionGuard::close`].
+    ///
+    /// If the future is dropped while the provider starts the browser, the session is closed as
+    /// soon as the provider has answered (this needs the Tokio runtime to keep running).
     pub async fn launch(&self, opts: &SessionOptions) -> Result<SessionGuard> {
-        let session = self.create_session(opts).await?;
-        Ok(SessionGuard::new(self.inner.clone(), session))
+        let browsers = self.clone();
+        let opts = opts.clone();
+        let start = async move {
+            let session = browsers.create_session(&opts).await?;
+            Ok(SessionGuard::new(browsers.inner, session))
+        };
+        // Dropping a launch of the local provider stops its browser at once.
+        if self.kind() == ProviderKind::Local {
+            return start.await;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return start.await;
+        };
+        // A task of its own: it goes on when the caller is cancelled, and the guard that nobody
+        // takes then closes the session.
+        match runtime.spawn(start.in_current_span()).await {
+            Ok(result) => result,
+            Err(err) => match err.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(err) => Err(Error::Launch(err.to_string())),
+            },
+        }
     }
 
     /// Start a session without a guard: you must close it yourself.
@@ -276,6 +301,8 @@ pub struct SessionGuard {
     provider: Arc<dyn BrowserProvider>,
     session: Session,
     closed: AtomicBool,
+    /// Held while a close is running: a second caller waits, and only tries itself if that failed.
+    closing: Mutex<()>,
     detached: AtomicBool,
 }
 
@@ -303,6 +330,7 @@ impl SessionGuard {
             provider,
             session,
             closed: AtomicBool::new(false),
+            closing: Mutex::new(()),
             detached: AtomicBool::new(false),
         }
     }
@@ -321,11 +349,22 @@ impl SessionGuard {
     }
 
     /// Close the session. Idempotent; a session that already ended (timed out, released
-    /// elsewhere, gone) counts as closed.
+    /// elsewhere, gone) counts as closed. If the future is dropped before it finishes, the
+    /// session still counts as open: close it again, or let the drop of the guard do it.
+    ///
+    /// Calls at the same time run one after the other: once one has closed the session, the others
+    /// return without a request; if it fails, the next one tries again.
     pub async fn close(&self) -> Result<()> {
-        if self.closed.swap(true, Ordering::SeqCst) {
+        let _closing = self.closing.lock().await;
+        if self.is_closed() {
             return Ok(());
         }
+        self.close_at_provider().await?;
+        self.closed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn close_at_provider(&self) -> Result<()> {
         let Err(err) = self.provider.close_session(&self.session.id).await else {
             return Ok(());
         };
@@ -336,10 +375,7 @@ impl SessionGuard {
         match self.provider.get_session(&self.session.id).await {
             Ok(current) if !current.status.is_active() => Ok(()),
             Err(Error::NotFound(_)) => Ok(()),
-            _ => {
-                self.closed.store(false, Ordering::SeqCst);
-                Err(err)
-            }
+            _ => Err(err),
         }
     }
 

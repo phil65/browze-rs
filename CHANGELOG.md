@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `SessionGuard::close()`: a close that is cancelled (`asyncio.wait_for`, for example) no longer
+  counts as done, so closing again or dropping the session still releases it. A second `close()` that runs
+  at the same time waits for the first one, and tries again itself if that fails.
+- `launch()` of a hosted session: when it is cancelled while the provider starts the browser, the session is
+  closed as soon as the provider has answered, instead of running until its timeout. This needs the process
+  (in Rust: the Tokio runtime) to run until then: after a script that ends before, the session still runs until
+  its timeout.
+- MCP server: on Ctrl-C / SIGTERM it waits for running `create_session` calls (up to 30 seconds) and
+  closes their sessions too.
+
 ## 0.2.0 (2026-12-23)
 
 - Steel: the `stealth` option (hosted Steel only; left out, Steel turns it on for verified organizations).

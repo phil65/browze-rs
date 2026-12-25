@@ -479,6 +479,44 @@ async fn dropped_guard_closes_in_the_background() {
 }
 
 #[tokio::test]
+async fn cancelled_launch_closes_the_session() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions"))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(session_json(ID, "live", json!({})))
+                .set_delay(Duration::from_millis(500)),
+        )
+        .mount(&server)
+        .await;
+    let release = format!("/v1/sessions/{ID}/release");
+    Mock::given(method("POST"))
+        .and(path(release.clone()))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"success": true, "message": "ok"})),
+        )
+        .mount(&server)
+        .await;
+    let received = async |p: &str| {
+        for _ in 0..500 {
+            if !requests(&server, "POST", p).await.is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no POST {p}");
+    };
+    let b = browsers(&server);
+    let options = SessionOptions::default();
+    tokio::select! {
+        _ = b.launch(&options) => {}
+        () = received("/v1/sessions") => {}
+    }
+    received(&release).await;
+}
+
+#[tokio::test]
 async fn detached_guard_is_left_running() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -500,6 +538,78 @@ async fn detached_guard_is_left_running() {
         .into_session();
     assert_eq!(session.id, ID);
     tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+#[tokio::test]
+async fn cancelled_close_can_be_repeated() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(session_json(ID, "live", json!({}))))
+        .mount(&server)
+        .await;
+    let release = format!("/v1/sessions/{ID}/release");
+    // The first release hangs, the others work.
+    Mock::given(method("POST"))
+        .and(path(release.clone()))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(release.clone()))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"success": true, "message": "ok"})),
+        )
+        .mount(&server)
+        .await;
+    let session = browsers(&server)
+        .launch(&SessionOptions::default())
+        .await
+        .unwrap();
+    tokio::select! {
+        result = session.close() => panic!("the release does not answer: {result:?}"),
+        () = async {
+            while requests(&server, "POST", &release).await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } => {}
+    }
+    assert!(!session.is_closed());
+
+    let (first, second) = tokio::join!(session.close(), session.close());
+    first.unwrap();
+    second.unwrap();
+    assert!(session.is_closed());
+    assert_eq!(requests(&server, "POST", &release).await.len(), 2);
+}
+
+#[tokio::test]
+async fn concurrent_closes_report_the_same_failure() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(session_json(ID, "live", json!({}))))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/sessions/{ID}/release")))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/sessions/{ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_json(ID, "live", json!({}))))
+        .mount(&server)
+        .await;
+    let session = browsers(&server)
+        .launch(&SessionOptions::default())
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(session.close(), session.close());
+    assert!(matches!(first, Err(Error::Api { status: 500, .. })));
+    assert!(matches!(second, Err(Error::Api { status: 500, .. })));
+    session.detach();
 }
 
 #[test]
