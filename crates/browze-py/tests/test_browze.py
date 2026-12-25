@@ -200,6 +200,14 @@ async def test_proxy_and_extra_dicts(steel: MockSteel) -> None:
     assert body["blockAds"] is True
     with pytest.raises(ValueError):
         browsers.launch(proxy={"type": "teleport"})
+    before = steel.count("POST", "/v1/sessions")
+    for proxy in [
+        {"type": "managed", "countryCode": "DE"},
+        {"type": "custom", "server": "http://p:1", "user": "u"},
+    ]:
+        with pytest.raises(ValueError, match="unknown field"):
+            browsers.launch(proxy=proxy)
+    assert steel.count("POST", "/v1/sessions") == before
 
 
 async def test_list_and_reap(steel: MockSteel) -> None:

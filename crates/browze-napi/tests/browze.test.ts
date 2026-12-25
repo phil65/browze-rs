@@ -109,6 +109,7 @@ describe("steel (mocked)", () => {
     expect(() => b.validate({ keepAlive: false })).toThrow("[unsupported]");
     await expect(b.launch({ region: "mars-1" })).rejects.toThrow("[invalid_option]");
     await expect(b.launch({ proxy: { type: "teleport" } as any })).rejects.toThrow("proxy");
+    await expect(b.launch({ proxy: { type: "managed", countryCode: "DE" } as any })).rejects.toThrow("unknown field");
     expect(seen.filter((s) => s.method === "POST").length).toBe(posts);
   });
 

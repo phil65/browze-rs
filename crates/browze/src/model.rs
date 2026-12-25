@@ -157,7 +157,7 @@ impl Viewport {
 
 /// Proxy choice for a session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum Proxy {
     /// The provider's own proxy network, optionally pinned to a location.
