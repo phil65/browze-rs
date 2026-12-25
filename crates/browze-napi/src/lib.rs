@@ -152,10 +152,21 @@ fn client_options(o: Option<Checked<JsClientOptions>>) -> napi::Result<ClientOpt
     Ok(opts)
 }
 
+/// A whole number. Napi would convert to u32 like JavaScript's `>>> 0`: -1 becomes 4294967295.
+fn whole_number(name: &str, value: f64) -> napi::Result<u32> {
+    if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
+        Ok(value as u32)
+    } else {
+        Err(invalid(format!(
+            "{name} must be a non-negative whole number, got {value}"
+        )))
+    }
+}
+
 #[napi(object, js_name = "Viewport")]
 pub struct JsViewport {
-    pub width: u32,
-    pub height: u32,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// Options of a new session. Unset = provider default; an option the provider cannot honour
@@ -200,7 +211,12 @@ fn session_options(o: Option<Checked<JsSessionOptions>>) -> napi::Result<Session
     o.max_duration = secs("maxDuration", a.max_duration)?;
     o.idle_timeout = secs("idleTimeout", a.idle_timeout)?;
     o.keep_alive = a.keep_alive;
-    o.viewport = a.viewport.map(|v| Viewport::new(v.width, v.height));
+    if let Some(v) = a.viewport {
+        o.viewport = Some(Viewport::new(
+            whole_number("viewport.width", v.width)?,
+            whole_number("viewport.height", v.height)?,
+        ));
+    }
     o.headless = a.headless;
     o.region = a.region;
     if let Some(proxy) = a.proxy {
@@ -234,7 +250,7 @@ pub struct JsListFilter {
     /// Include stopped sessions.
     pub all: Option<bool>,
     pub labels: Option<HashMap<String, String>>,
-    pub limit: Option<u32>,
+    pub limit: Option<f64>,
 }
 
 #[napi(object, js_name = "ProfileSelector")]
@@ -442,7 +458,9 @@ impl JsBrowsers {
             ListFilter::active()
         };
         filter.labels = f.labels.unwrap_or_default().into_iter().collect();
-        filter.limit = f.limit.map(|l| l as usize);
+        if let Some(limit) = f.limit {
+            filter.limit = Some(whole_number("limit", limit)? as usize);
+        }
         let list = self.inner.list_sessions(&filter).await.map_err(to_napi)?;
         Ok(list
             .into_iter()

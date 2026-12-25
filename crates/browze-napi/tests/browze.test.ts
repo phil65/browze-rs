@@ -155,6 +155,16 @@ describe("steel (mocked)", () => {
     expect(releases()).toBe(before + 1);
   });
 
+  test("numbers that are no whole number in range reject", async () => {
+    const requests = seen.length;
+    const b = browsers();
+    for (const width of [-1, 1280.5, 2 ** 32, Number.NaN]) {
+      await expect(b.launch({ viewport: { width, height: 600 } })).rejects.toThrow("viewport.width");
+    }
+    await expect(b.listSessions({ limit: -1 })).rejects.toThrow("limit");
+    expect(seen.length).toBe(requests);
+  });
+
   test("errors carry their kind", async () => {
     const b = browsers();
     await expect(b.getSession("missing")).rejects.toThrow("[not_found]");
