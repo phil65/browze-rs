@@ -234,12 +234,14 @@ fn proxy_url(
 ) -> Result<String> {
     let mut url = url::Url::parse(server)
         .map_err(|e| Error::invalid("proxy.server", format!("'{server}': {e}")))?;
+    // The setters encode everything but '%': '%41' in a password would arrive as 'A'.
+    let escaped = |value: &str| value.replace('%', "%25");
     if let Some(user) = username {
-        url.set_username(user)
+        url.set_username(&escaped(user))
             .map_err(|()| Error::invalid("proxy.username", "cannot be set on this URL"))?;
     }
     if let Some(pass) = password {
-        url.set_password(Some(pass.expose_secret()))
+        url.set_password(Some(&escaped(pass.expose_secret())))
             .map_err(|()| Error::invalid("proxy.password", "cannot be set on this URL"))?;
     }
     Ok(url.to_string())
@@ -400,12 +402,17 @@ mod tests {
 
     #[test]
     fn proxy_url_embeds_credentials() {
-        let url = proxy_url(
-            "http://proxy.example:8080",
-            Some("user"),
-            Some(&SecretString::from("p@ss".to_string())),
-        )
-        .unwrap();
-        assert_eq!(url, "http://user:p%40ss@proxy.example:8080/");
+        let url = |user, password: &str| {
+            let password = SecretString::from(password.to_string());
+            proxy_url("http://proxy.example:8080", Some(user), Some(&password)).unwrap()
+        };
+        assert_eq!(
+            url("user", "p@ss"),
+            "http://user:p%40ss@proxy.example:8080/"
+        );
+        assert_eq!(
+            url("50%", "ab%41c"),
+            "http://50%25:ab%2541c@proxy.example:8080/"
+        );
     }
 }
