@@ -1,6 +1,6 @@
 {
   "name": "browze-rs",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "TypeScript / Bun / Node bindings for browze: hosted browser sessions (Steel, Browserbase, Kernel) and local Chromium behind one API",
   "license": "MIT",
   "homepage": "https://github.com/phil65/browze-rs",

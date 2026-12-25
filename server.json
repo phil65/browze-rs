@@ -3,7 +3,7 @@
   "name": "io.github.phil65/browze",
   "title": "browze",
   "description": "Start, list and close hosted or local browser sessions (CDP) across providers.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "websiteUrl": "https://phil65.github.io/browze-rs/",
   "repository": {
     "url": "https://github.com/phil65/browze-rs",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.1 (2026-12-25)
+
 - `SessionGuard::close()`: a close that is cancelled (`asyncio.wait_for`, for example) no longer
   counts as done, so closing again or dropping the session still releases it. A second `close()` that runs
   at the same time waits for the first one, and tries again itself if that fails.
