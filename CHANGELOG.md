@@ -11,6 +11,8 @@
   its timeout.
 - MCP server: on Ctrl-C / SIGTERM it waits for running `create_session` calls (up to 30 seconds) and
   closes their sessions too.
+- Browserbase: `list_sessions`, `reap` and `close_all` no longer miss a session that starts running while
+  they list the sessions.
 
 ## 0.2.0 (2026-12-23)
 
