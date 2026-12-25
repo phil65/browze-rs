@@ -15,6 +15,8 @@ use browze::{
     SessionOptions, SessionStatus, Viewport,
 };
 use common::{cdp_browser_version, group_alive, pid_alive, wait_until};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const HELPER_ENV: &str = "BROWZE_TEST_CHILD";
 
@@ -263,6 +265,49 @@ async fn concurrent_launches_do_not_share_a_persistent_profile() {
     let again = browsers.launch(&persistent).await.unwrap();
     again.close().await.unwrap();
     browsers.delete_profile(&profile).await.unwrap();
+}
+
+/// Chromium's network service writes cookies every 30 seconds and when the browser exits.
+#[tokio::test]
+async fn closing_a_session_keeps_fresh_cookies() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let server = MockServer::start().await;
+    Mock::given(path("/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("set-cookie", "login=1; Max-Age=86400")
+                .set_body_raw("<img src='/loaded'>", "text/html"),
+        )
+        .mount(&server)
+        .await;
+    // The cookies sent with the first request for `path` after `skip` requests in total.
+    let cookie = async |path: &str, skip: usize| {
+        for _ in 0..1500 {
+            let requests = server.received_requests().await.unwrap();
+            if let Some(r) = requests.iter().skip(skip).find(|r| r.url.path() == path) {
+                return r.headers.get("cookie").cloned();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no request for {path}");
+    };
+
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let options = SessionOptions::default()
+        .with_profile(ProfileUse::name("work", true))
+        .with_start_url(server.uri());
+    let session = browsers.launch(&options).await.unwrap();
+    // The page's second request shows that the cookie is set.
+    assert_eq!(cookie("/loaded", 0).await.unwrap(), "login=1");
+    session.close().await.unwrap();
+
+    let before = server.received_requests().await.unwrap().len();
+    let session = browsers.launch(&options).await.unwrap();
+    assert_eq!(cookie("/", before).await.unwrap(), "login=1");
+    session.close().await.unwrap();
 }
 
 #[tokio::test]

@@ -15,6 +15,8 @@
   previous one, and a throw-away copy no longer that of the browser using the profile.
 - Local: launches that run at the same time no longer share a persistent profile: the second one fails
   with "in use", as documented.
+- Local: closing or dropping a session keeps the cookies of its last 30 seconds in a persistent profile
+  (Linux and macOS).
 
 ## 0.2.0 (2026-12-23)
 

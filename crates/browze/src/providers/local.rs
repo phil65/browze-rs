@@ -2,8 +2,8 @@
 //! `lightpanda serve`) on this machine.
 //!
 //! The browser never outlives its owner:
-//! - closing or dropping the [`SessionGuard`](crate::SessionGuard) stops it (SIGTERM, then
-//!   SIGKILL to its process group);
+//! - closing or dropping the [`SessionGuard`](crate::SessionGuard) stops it (SIGTERM to the
+//!   browser process, then SIGKILL to its process group);
 //! - dropping the provider (the last [`Browsers`](crate::Browsers) clone) stops all its browsers;
 //! - on Unix a tiny `sh` watchdog per browser waits on a pipe from this process and kills the
 //!   browser's process group when the pipe closes, i.e. when this process exits for any reason
@@ -224,15 +224,17 @@ impl LocalBrowser {
     fn signal(&mut self, sig: Signal) {
         #[cfg(unix)]
         {
-            let pgid = self.child.id() as libc::pid_t;
-            let raw = match sig {
-                Signal::Term => libc::SIGTERM,
-                Signal::Kill => libc::SIGKILL,
+            let pid = self.child.id() as libc::pid_t;
+            let (target, raw) = match sig {
+                // Only the browser process: it ends its helpers itself, after the network
+                // service has written the cookies.
+                Signal::Term => (pid, libc::SIGTERM),
+                Signal::Kill => (-pid, libc::SIGKILL),
             };
-            // SAFETY: plain kill(2) on the browser's own process group (created with
+            // SAFETY: plain kill(2) on the browser or its own process group (created with
             // process_group(0), so pgid == pid of the browser).
             unsafe {
-                libc::kill(-pgid, raw);
+                libc::kill(target, raw);
             }
         }
         #[cfg(not(unix))]
