@@ -18,6 +18,24 @@ use serde_json::Value;
 
 pub use options::{SessionArgs, parse_labels};
 
+/// Like the macro of the standard library, but a reader that has gone (`| head -1`) doesn't
+/// panic: `session new` must still keep or close its session.
+macro_rules! println {
+    ($($arg:tt)*) => { write_line(std::io::stdout(), format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { write_line(std::io::stderr(), format_args!($($arg)*)) };
+}
+
+fn write_line(mut out: impl std::io::Write, line: std::fmt::Arguments<'_>) {
+    match writeln!(out, "{line}") {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => {
+            panic!("failed to write output: {err}")
+        }
+        _ => {}
+    }
+}
+
 /// The command name (the project name).
 const BIN: &str = browze::NAME;
 
@@ -413,7 +431,9 @@ pub async fn run(cli: Cli) -> Result<(), Error> {
                 .map_err(|e| Error::Config(format!("MCP server: {e}")))
         }
         Command::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), BIN, &mut std::io::stdout());
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), BIN, &mut script);
+            println!("{}", String::from_utf8_lossy(&script).trim_end());
             Ok(())
         }
     }

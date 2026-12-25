@@ -398,3 +398,25 @@ async fn mcp_closes_a_session_that_is_being_started() {
     assert_eq!(posts().await, ["/v1/sessions", "/v1/sessions/s1/release"]);
     drop(stdin);
 }
+
+/// The reader of the output may be gone (`| head -1`): the new session still keeps running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_output_pipe_is_not_an_error() {
+    let server = steel_mock().await;
+    let base = server.uri();
+    let out = tokio::task::spawn_blocking(move || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        bin()
+            .args(["-p", "steel", "--base-url", &base, "session", "new"])
+            .stdout(writer)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("the session keeps running"), "{err}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
