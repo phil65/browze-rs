@@ -14,6 +14,8 @@
 - `browze session close ID...` tries every id, reports the result for each, and exits with 1 at the end if one
   could not be closed. A session that the provider reports as ended is "already gone" and not an error; an
   id that it doesn't know stays one.
+- Browserbase: `list_sessions`, `reap` and `close_all` no longer miss a session that starts running while
+  they list the sessions.
 
 ## 0.2.0 (2026-12-23)
 

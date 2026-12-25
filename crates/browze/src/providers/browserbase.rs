@@ -306,8 +306,10 @@ impl BrowserProvider for BrowserbaseProvider {
             .labels
             .iter()
             .find_map(|(k, v)| Self::metadata_query(k, v));
+        // In the order of a session's life: one that starts running between the two queries is
+        // then in both answers, not in neither.
         let statuses: &[Option<&str>] = if filter.active_only {
-            &[Some("RUNNING"), Some("PENDING")]
+            &[Some("PENDING"), Some("RUNNING")]
         } else {
             &[None]
         };
@@ -321,13 +323,17 @@ impl BrowserProvider for BrowserbaseProvider {
                 query.push(("q".to_string(), q.clone()));
             }
             let resp = self.http.get("v1/sessions", &query).await?;
+            let mut found = Vec::new();
             for item in resp.as_array().cloned().unwrap_or_default() {
                 let session = Self::map_session(item)?;
-                // A session can move from PENDING to RUNNING between the two queries.
-                if filter.matches(&session) && !out.iter().any(|s: &Session| s.id == session.id) {
-                    out.push(session);
+                if filter.matches(&session) {
+                    found.push(session);
                 }
             }
+            // The later answer is the current one; it also comes first in the list.
+            out.retain(|s: &Session| !found.iter().any(|f| f.id == s.id));
+            found.append(&mut out);
+            out = found;
         }
         if let Some(limit) = filter.limit {
             out.truncate(limit);

@@ -193,7 +193,7 @@ impl SessionGuard {
 |---|---|---|---|---|
 | create | `POST /v1/sessions` | `POST /v1/sessions` | `POST /browsers` | spawn browser |
 | get | `GET /v1/sessions/{id}` | `GET /v1/sessions/{id}` | `GET /browsers/{id}` | registry |
-| list | `GET /v1/sessions?status=live&metadata[k]=v&limit&cursorId` | `GET /v1/sessions?status=RUNNING` and `=PENDING`, `q=user_metadata['k']:'v'` (first label; rest client-side) | `GET /browsers?status=active&tags[k]=v&limit&offset` | registry (this process) |
+| list | `GET /v1/sessions?status=live&metadata[k]=v&limit&cursorId` | `GET /v1/sessions?status=PENDING`, then `=RUNNING`, `q=user_metadata['k']:'v'` (first label; rest client-side) | `GET /browsers?status=active&tags[k]=v&limit&offset` | registry (this process) |
 | close | `POST /v1/sessions/{id}/release` | `POST /v1/sessions/{id}` `{"status":"REQUEST_RELEASE"}` | `DELETE /browsers/{id}` | SIGTERM, 3 s, SIGKILL (process group) |
 | live view | `debugUrl` (in the session); read-only: `+ interactive=false` | `GET /v1/sessions/{id}/debug` → `debuggerFullscreenUrl`; read-only: `Unsupported` | `POST /browsers/{id}/live_view {scope: control / read}`; `browser_live_view_url` in the session | `Unsupported` |
 | auth | `steel-api-key` (none for self-hosted without a key) | `X-BB-API-Key` | `Authorization: Bearer` | — |
