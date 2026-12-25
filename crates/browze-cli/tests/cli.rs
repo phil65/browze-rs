@@ -229,20 +229,20 @@ fn providers_and_usage_errors() {
     assert!(err.contains("unknown provider"), "{err}");
 }
 
-/// `session new` on the local provider holds the browser until SIGTERM, then closes it.
+/// `session new` on the local provider, once it has printed the session; `None` without a browser.
 #[cfg(unix)]
-#[test]
-fn local_session_new_waits_and_cleans_up() {
+fn local_session_new(args: &[&str]) -> Option<(std::process::Child, Value)> {
     let mut local = browze::LocalOptions::default();
     local.no_sandbox = true;
     if browze::providers::local::find_binary(&local).is_err() {
         eprintln!("SKIPPED: no Chrome/Chromium found");
-        return;
+        return None;
     }
     let mut child = bin()
         .args(["-p", "local", "--no-sandbox", "--json", "session", "new"])
+        .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
@@ -259,6 +259,16 @@ fn local_session_new_waits_and_cleans_up() {
             break v;
         }
         assert!(Instant::now() < deadline);
+    };
+    Some((child, session))
+}
+
+/// `session new` on the local provider holds the browser until SIGTERM, then closes it.
+#[cfg(unix)]
+#[test]
+fn local_session_new_waits_and_cleans_up() {
+    let Some((mut child, session)) = local_session_new(&[]) else {
+        return;
     };
     let pid = session["raw"]["pid"].as_u64().unwrap() as i32;
     assert!(
@@ -280,6 +290,48 @@ fn local_session_new_waits_and_cleans_up() {
         unsafe { libc::kill(-pid, 0) != 0 }
     });
     assert!(gone, "browser outlived `session new`");
+}
+
+#[cfg(unix)]
+fn output_soon(mut child: std::process::Child) -> std::process::Output {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("still running");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// It doesn't wait on when the browser is gone.
+#[cfg(unix)]
+#[test]
+fn local_session_new_ends_with_the_browser() {
+    let Some((child, _)) = local_session_new(&["--max-duration", "1"]) else {
+        return;
+    };
+    let out = output_soon(child);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+
+    let (child, session) = local_session_new(&[]).unwrap();
+    // SAFETY: plain kill(2) on the browser.
+    unsafe {
+        libc::kill(
+            session["raw"]["pid"].as_i64().unwrap() as i32,
+            libc::SIGKILL,
+        );
+    }
+    let out = output_soon(child);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("crashed")
+    );
 }
 
 /// SIGTERM while `create_session` waits for the provider: the session is closed all the same.

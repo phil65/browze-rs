@@ -164,7 +164,7 @@ pub enum SessionCommand {
     ///
     /// Hosted sessions keep running after the command exits (until their timeout or `session
     /// close`), unless --wait is given. A local browser lives as long as the command: it waits
-    /// for Ctrl-C.
+    /// for Ctrl-C, or until the browser ends (an error, unless --max-duration ended it).
     New {
         #[command(flatten)]
         options: Box<SessionArgs>,
@@ -725,6 +725,24 @@ async fn run_session(global: &GlobalArgs, cmd: SessionCommand) -> Result<(), Err
     }
 }
 
+/// Wait until a local browser has ended without a signal to this process. An error, unless its
+/// maximum duration ended it: the provider forgets the session then.
+async fn local_browser_end(guard: &SessionGuard) -> Result<(), Error> {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        match guard.refresh().await {
+            Ok(session) if session.status.is_active() => {}
+            Ok(_) => {
+                return Err(Error::Io(std::io::Error::other(
+                    "the browser crashed or was closed",
+                )));
+            }
+            Err(Error::NotFound(_)) => return Ok(()),
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 async fn hold_until_signal(
     guard: SessionGuard,
     mut shutdown: ShutdownSignal,
@@ -739,8 +757,17 @@ async fn hold_until_signal(
         };
         eprintln!("{what} until Ctrl-C (or SIGTERM); then the session is closed");
     }
-    shutdown.recv().await;
+    let ended = tokio::select! {
+        () = shutdown.recv() => None,
+        ended = local_browser_end(&guard), if local => Some(ended),
+    };
     guard.close().await?;
+    if let Some(ended) = ended {
+        ended?;
+        if !json {
+            eprintln!("the browser reached its maximum duration");
+        }
+    }
     if !json {
         eprintln!("closed {}", guard.id);
     }
