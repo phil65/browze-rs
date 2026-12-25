@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use browze::{
     Browsers, ClientOptions, Error, ListFilter, LiveViewMode, LocalEngine, LocalOptions, Profile,
-    ProfileRef, ProviderKind, Session, SessionGuard,
+    ProfileRef, ProviderKind, Session, SessionGuard, SessionStatus,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
@@ -617,16 +617,26 @@ async fn run_session(global: &GlobalArgs, cmd: SessionCommand) -> Result<(), Err
             let (mut closed, mut gone, mut failed) = (Vec::new(), Vec::new(), Vec::new());
             let mut first_error = None;
             for id in ids {
-                match browsers.close_session(&id).await {
+                let result = browsers.close_session(&id).await;
+                // The providers answer the close of an ended session differently, some with the
+                // 404 that a wrong id or address gets too: ask whether they know that it ended.
+                let ended = result.is_err()
+                    && browsers.get_session(&id).await.is_ok_and(|s| {
+                        matches!(
+                            s.status,
+                            SessionStatus::Stopped
+                                | SessionStatus::TimedOut
+                                | SessionStatus::Failed
+                        )
+                    });
+                match result {
                     Ok(()) => {
                         if !json {
                             println!("closed {id}");
                         }
                         closed.push(id);
                     }
-                    // Not for the local provider: it only knows the browsers of this process, so
-                    // the session may well be running in another one.
-                    Err(Error::NotFound(_)) if browsers.kind() != ProviderKind::Local => {
+                    Err(_) if ended => {
                         if !json {
                             println!("{id} is already gone");
                         }
@@ -634,7 +644,13 @@ async fn run_session(global: &GlobalArgs, cmd: SessionCommand) -> Result<(), Err
                     }
                     Err(err) => {
                         if !json {
-                            eprintln!("cannot close {id}: {err}");
+                            let hint = match err {
+                                Error::NotFound(_) => {
+                                    " (wrong id, provider or --base-url, or it ended and the provider does not say so)"
+                                }
+                                _ => "",
+                            };
+                            eprintln!("cannot close {id}: {err}{hint}");
                         }
                         failed.push(serde_json::json!({
                             "id": id, "kind": err.kind(), "message": err.to_string(),
