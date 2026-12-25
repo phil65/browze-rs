@@ -57,6 +57,11 @@ async fn session_lifecycle_against_steel_browser() {
             .is_empty(),
         "a session is still live after close"
     );
+    let all = browsers.list_sessions(&ListFilter::all()).await.unwrap();
+    assert!(
+        all.iter().all(|s| s.status == SessionStatus::Stopped),
+        "an entry without a session is listed: {all:?}"
+    );
 
     // close_all on a fresh session.
     let again = browsers.launch(&SessionOptions::default()).await.unwrap();

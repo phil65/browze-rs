@@ -16,7 +16,7 @@ name = "steel-browser (self-hosted)"
 type = "github-commits"
 repo = "steel-dev/steel-browser"
 branch = "main"
-pin = "d9b1f0ab0343"
+pin = "bd457d0345cc"
 code = ["crates/browze/src/providers/steel.rs", "crates/browze/tests/steel_self_hosted.rs"]
 
 [[watch]]
@@ -25,7 +25,7 @@ type = "http-schema"
 url = "https://api.onkernel.com/spec.json"
 format = "openapi"
 normalize_json = false
-pin_sha256 = "dac1e2a3f137ab7ff6872716cba759e8697c925ef5eef76e19af222d6e9701ec"
+pin_sha256 = "43a3f5e026d6ac9426893ca5497a7ac0e57c72957164830db12ed27fc85d8680"
 code = ["crates/browze/src/providers/kernel.rs", "crates/browze/tests/fixtures/specs/kernel.json"]
 
 [[watch]]
@@ -49,7 +49,7 @@ code = ["crates/browze-cli/src/mcp.rs"]
 name = "rmcp crate"
 type = "crate"
 package = "rmcp"
-pin = "3.13.0"
+pin = "3.17.0"
 code = ["crates/browze-cli/src/mcp.rs"]
 
 [[tasks]]

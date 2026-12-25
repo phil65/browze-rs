@@ -240,6 +240,26 @@ async fn list_follows_the_cursor() {
     assert_eq!(all.len(), 2);
 }
 
+/// Without a session (or while one is starting), steel-browser lists one with the status `idle`.
+#[tokio::test]
+async fn self_hosted_idle_entry_is_not_listed() {
+    let server = MockServer::start().await;
+    let past = "00000000-0000-4000-8000-000000000002";
+    Mock::given(method("GET"))
+        .and(path("/v1/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "sessions": [session_json(ID, "idle", json!({})), session_json(past, "released", json!({}))]
+        })))
+        .mount(&server)
+        .await;
+    let all = browsers(&server)
+        .list_sessions(&ListFilter::all())
+        .await
+        .unwrap();
+    let ids: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, [past]);
+}
+
 #[tokio::test]
 async fn read_only_live_view_adds_interactive_false() {
     let server = MockServer::start().await;

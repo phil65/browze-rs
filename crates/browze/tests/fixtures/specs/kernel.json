@@ -1560,7 +1560,7 @@
      },
      {
       "deprecated": true,
-      "description": "Deprecated: Use page_token instead. Number of results to skip. Defaults to 0. Ignored when page_token is set.",
+      "description": "Deprecated: Pass X-Next-Page-Token as page_token instead. Ignored with page_token. Query or tag searches including deleted sessions may limit offset to 1000.",
       "in": "query",
       "name": "offset",
       "required": false,
@@ -1639,7 +1639,7 @@
         }
        },
        "X-Next-Offset": {
-        "description": "The offset where the next page starts. 0 when there are no more results. Omitted when paging with page_token.",
+        "description": "The offset where the next page starts. 0 when there are no more results. Omitted when paging with page_token or when the next offset exceeds the historical search limit.",
         "schema": {
          "type": "integer"
         }
@@ -2177,7 +2177,7 @@
    "url": "https://api.onkernel.com"
   }
  ],
- "x-source-sha256": "dac1e2a3f137ab7ff6872716cba759e8697c925ef5eef76e19af222d6e9701ec",
+ "x-source-sha256": "43a3f5e026d6ac9426893ca5497a7ac0e57c72957164830db12ed27fc85d8680",
  "x-trimmed-operations": [
   "post /browsers",
   "get /browsers",
