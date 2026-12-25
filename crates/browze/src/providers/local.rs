@@ -608,6 +608,7 @@ impl LocalProvider {
         let persist = opts.profile.as_ref().is_some_and(|p| p.persist);
         let source = self.profile_path(profile)?;
         if persist {
+            self.free_profiles_of_ended_browsers();
             let reservation =
                 ProfileReservation::new(&self.profiles_in_use, &source, profile.as_str()).await?;
             fs::create_dir_all(&source)?;
@@ -623,6 +624,16 @@ impl LocalProvider {
             let dir = run_dir.join("user-data");
             copy_dir(&source, &dir)?;
             Ok((dir, None))
+        }
+    }
+
+    /// A browser that crashed or was closed by the user stays registered until its session is
+    /// closed, but must not keep its profile.
+    fn free_profiles_of_ended_browsers(&self) {
+        for browser in lock(&self.browsers).values_mut() {
+            if !browser.is_running() {
+                browser.profile = None;
+            }
         }
     }
 
@@ -799,6 +810,7 @@ impl BrowserProvider for LocalProvider {
     async fn delete_profile(&self, profile: &ProfileRef) -> Result<()> {
         self.require_profiles()?;
         let path = self.profile_path(profile)?;
+        self.free_profiles_of_ended_browsers();
         let _reservation =
             ProfileReservation::new(&self.profiles_in_use, &path, profile.as_str()).await?;
         if !path.is_dir() {

@@ -377,6 +377,33 @@ async fn closing_a_session_keeps_fresh_cookies() {
 }
 
 #[tokio::test]
+async fn a_crashed_browser_frees_its_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let options = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    let crashed = browsers.launch(&options).await.unwrap();
+    let pid = pid_of(&crashed);
+    let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    assert!(killed.unwrap().success());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while crashed.refresh().await.unwrap().status != SessionStatus::Stopped {
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let session = browsers.launch(&options).await.unwrap();
+    // Closing the old session doesn't free the profile that the new one uses.
+    crashed.close().await.unwrap();
+    assert!(browsers.launch(&options).await.is_err());
+    session.close().await.unwrap();
+    let name = ProfileRef::Name("work".into());
+    browsers.delete_profile(&name).await.unwrap();
+}
+
+#[tokio::test]
 async fn unsupported_local_options() {
     let browsers = Browsers::open(ProviderKind::Local, ClientOptions::default()).unwrap();
     for opts in [
