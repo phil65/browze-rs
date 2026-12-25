@@ -16,7 +16,7 @@ use tracing::Instrument;
 use crate::error::{Error, Result};
 use crate::model::{
     Capabilities, ClientOptions, ListFilter, LiveViewMode, Profile, ProfileRef, ProviderKind,
-    Session, SessionOptions,
+    Session, SessionOptions, SessionStatus,
 };
 use crate::provider::BrowserProvider;
 
@@ -372,8 +372,16 @@ impl SessionGuard {
             return Ok(());
         }
         // Providers answer a close of an ended session differently (4xx, or a 2xx); check.
+        // A status that this crate doesn't know may be one of a running session.
         match self.provider.get_session(&self.session.id).await {
-            Ok(current) if !current.status.is_active() => Ok(()),
+            Ok(current)
+                if matches!(
+                    current.status,
+                    SessionStatus::Stopped | SessionStatus::TimedOut | SessionStatus::Failed
+                ) =>
+            {
+                Ok(())
+            }
             Err(Error::NotFound(_)) => Ok(()),
             _ => Err(err),
         }

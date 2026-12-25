@@ -332,10 +332,17 @@ impl BrowserProvider for SteelProvider {
     }
 
     async fn close_session(&self, id: &str) -> Result<()> {
-        self.http
-            .post(&format!("v1/sessions/{}/release", segment(id)), &json!({}))
-            .await
-            .map(|_| ())
+        let path = format!("v1/sessions/{}/release", segment(id));
+        let answer = self.http.post(&path, &json!({})).await?;
+        if answer.get("success") == Some(&json!(false)) {
+            return Err(Error::Api {
+                provider: ProviderKind::Steel,
+                status: 200,
+                message: str_field(&answer, "message")
+                    .unwrap_or_else(|| "the session was not released".into()),
+            });
+        }
+        Ok(())
     }
 
     async fn live_view(&self, id: &str, mode: LiveViewMode) -> Result<SecretString> {
