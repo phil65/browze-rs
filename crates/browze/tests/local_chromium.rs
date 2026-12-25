@@ -231,6 +231,41 @@ async fn a_used_profile_returns_the_url_of_the_new_browser() {
 }
 
 #[tokio::test]
+async fn concurrent_launches_do_not_share_a_persistent_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(opts) = local_options(Some(dir.path())) else {
+        return;
+    };
+    let browsers = Browsers::open(ProviderKind::Local, opts).unwrap();
+    let persistent = SessionOptions::default().with_profile(ProfileUse::name("work", true));
+    let profile = ProfileRef::Name("work".into());
+    // `join!` polls in order: the first launch is waiting for its browser when the others start.
+    let (first, second, deleted) = tokio::join!(
+        browsers.launch(&persistent),
+        browsers.launch(&persistent),
+        browsers.delete_profile(&profile),
+    );
+    let first = first.unwrap();
+    assert!(matches!(second, Err(Error::InvalidOption { .. })));
+    assert!(matches!(deleted, Err(Error::InvalidOption { .. })));
+    first.close().await.unwrap();
+
+    // The end of the session and a failed launch both free the profile.
+    let mut broken = local_options(Some(dir.path())).unwrap();
+    broken.local.binary = Some("false".into());
+    let broken = Browsers::open(ProviderKind::Local, broken).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            broken.launch(&persistent).await,
+            Err(Error::Launch(_))
+        ));
+    }
+    let again = browsers.launch(&persistent).await.unwrap();
+    again.close().await.unwrap();
+    browsers.delete_profile(&profile).await.unwrap();
+}
+
+#[tokio::test]
 async fn unsupported_local_options() {
     let browsers = Browsers::open(ProviderKind::Local, ClientOptions::default()).unwrap();
     for opts in [

@@ -12,7 +12,7 @@
 //! On Windows the watchdog is missing (see PLAN.md): the browser is stopped on close, drop and
 //! normal exit only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -210,8 +210,8 @@ struct LocalBrowser {
     /// Write end of the watchdog's pipe (Unix): closing it makes the watchdog kill the browser.
     watchdog: Option<(Child, ChildStdin)>,
     session: Session,
-    /// Profile directory in use (named profiles only), to refuse a second session on it.
-    profile_dir: Option<PathBuf>,
+    /// Keeps other sessions off the profile (persistent sessions only) until the browser stopped.
+    _profile: Option<ProfileReservation>,
     /// Run directory (stderr log, ephemeral user-data-dir); removed after the process is gone.
     _run_dir: TempDir,
 }
@@ -302,12 +302,49 @@ fn lock(registry: &Registry) -> MutexGuard<'_, HashMap<String, LocalBrowser>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+type ProfilesInUse = Arc<Mutex<HashSet<PathBuf>>>;
+
+/// A profile directory that a launching or running browser (or a deletion) uses; released on
+/// drop.
+struct ProfileReservation {
+    dir: PathBuf,
+    in_use: ProfilesInUse,
+}
+
+impl ProfileReservation {
+    fn new(profiles: &ProfilesInUse, dir: &Path, name: &str) -> Result<Self> {
+        let mut in_use = profiles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !in_use.insert(dir.to_path_buf()) {
+            return Err(Error::invalid(
+                "profile",
+                format!("'{name}' is in use by another session"),
+            ));
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            in_use: profiles.clone(),
+        })
+    }
+}
+
+impl Drop for ProfileReservation {
+    fn drop(&mut self) {
+        self.in_use
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.dir);
+    }
+}
+
 /// Local browser provider. Dropping it stops every browser it started.
 pub struct LocalProvider {
     opts: LocalOptions,
     profiles_dir: PathBuf,
     caps: &'static Capabilities,
     browsers: Registry,
+    profiles_in_use: ProfilesInUse,
     counter: AtomicU64,
 }
 
@@ -336,6 +373,7 @@ impl LocalProvider {
             opts: local,
             caps,
             browsers: Arc::new(Mutex::new(HashMap::new())),
+            profiles_in_use: ProfilesInUse::default(),
             counter: AtomicU64::new(0),
         })
     }
@@ -418,11 +456,11 @@ impl LocalProvider {
         let stderr_path = run_dir.path().join("stderr.log");
         let stderr = fs::File::create(&stderr_path)?;
 
-        let (args, user_data_dir, profile_dir, port) = match self.opts.engine {
+        let (args, user_data_dir, reservation, port) = match self.opts.engine {
             LocalEngine::Chromium => {
-                let (user_data_dir, profile_dir) = self.user_data_dir(opts, run_dir.path())?;
+                let (user_data_dir, reservation) = self.user_data_dir(opts, run_dir.path())?;
                 let args = self.chromium_args(opts, &user_data_dir)?;
-                (args, Some(user_data_dir), profile_dir, None)
+                (args, Some(user_data_dir), reservation, None)
             }
             LocalEngine::Lightpanda => {
                 let port = free_port()?;
@@ -468,7 +506,7 @@ impl LocalProvider {
             child,
             watchdog,
             session,
-            profile_dir,
+            _profile: reservation,
             _run_dir: run_dir,
         };
 
@@ -510,12 +548,12 @@ impl LocalProvider {
         Ok(browser)
     }
 
-    /// The user-data-dir for a session and, for named profiles, the profile directory it locks.
+    /// The user-data-dir for a session and, for a persistent one, the reservation of its profile.
     fn user_data_dir(
         &self,
         opts: &SessionOptions,
         run_dir: &Path,
-    ) -> Result<(PathBuf, Option<PathBuf>)> {
+    ) -> Result<(PathBuf, Option<ProfileReservation>)> {
         let Some(profile) = opts.profile.as_ref().and_then(|p| p.profile.as_ref()) else {
             let dir = run_dir.join("user-data");
             fs::create_dir_all(&dir)?;
@@ -524,20 +562,10 @@ impl LocalProvider {
         let persist = opts.profile.as_ref().is_some_and(|p| p.persist);
         let source = self.profile_path(profile)?;
         if persist {
-            if lock(&self.browsers)
-                .values()
-                .any(|b| b.profile_dir.as_deref() == Some(source.as_path()))
-            {
-                return Err(Error::invalid(
-                    "profile",
-                    format!(
-                        "'{}' is in use by another running session",
-                        profile.as_str()
-                    ),
-                ));
-            }
+            let reservation =
+                ProfileReservation::new(&self.profiles_in_use, &source, profile.as_str())?;
             fs::create_dir_all(&source)?;
-            Ok((source.clone(), Some(source)))
+            Ok((source, Some(reservation)))
         } else {
             // Without persist the session works on a copy, so its changes are thrown away.
             if !source.is_dir() {
@@ -725,15 +753,7 @@ impl BrowserProvider for LocalProvider {
     async fn delete_profile(&self, profile: &ProfileRef) -> Result<()> {
         self.require_profiles()?;
         let path = self.profile_path(profile)?;
-        if lock(&self.browsers)
-            .values()
-            .any(|b| b.profile_dir.as_deref() == Some(path.as_path()))
-        {
-            return Err(Error::invalid(
-                "profile",
-                format!("'{}' is in use by a running session", profile.as_str()),
-            ));
-        }
+        let _reservation = ProfileReservation::new(&self.profiles_in_use, &path, profile.as_str())?;
         if !path.is_dir() {
             return Err(Error::NotFound(format!(
                 "local profile '{}'",

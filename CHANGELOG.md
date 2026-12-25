@@ -13,6 +13,8 @@
   closes their sessions too.
 - Local: launching a profile that was used before returns the CDP URL of the new browser, not of the
   previous one, and a throw-away copy no longer that of the browser using the profile.
+- Local: launches that run at the same time no longer share a persistent profile: the second one fails
+  with "in use", as documented.
 
 ## 0.2.0 (2026-12-23)
 
