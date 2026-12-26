@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.3 (2026-12-26)
+
 - On npm the package is `@phil65/browze-rs` (`browze-rs` is refused there: too similar to another one).
   0.2.2 is the first version there and on crates.io.
 
