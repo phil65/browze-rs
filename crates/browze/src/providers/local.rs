@@ -2,8 +2,8 @@
 //! `lightpanda serve`) on this machine.
 //!
 //! The browser never outlives its owner:
-//! - closing or dropping the [`SessionGuard`](crate::SessionGuard) stops it (SIGTERM, then
-//!   SIGKILL to its process group);
+//! - closing or dropping the [`SessionGuard`](crate::SessionGuard) stops it (SIGTERM to the
+//!   browser process, then SIGKILL to its process group);
 //! - dropping the provider (the last [`Browsers`](crate::Browsers) clone) stops all its browsers;
 //! - on Unix a tiny `sh` watchdog per browser waits on a pipe from this process and kills the
 //!   browser's process group when the pipe closes, i.e. when this process exits for any reason
@@ -13,6 +13,7 @@
 //! normal exit only.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -38,6 +39,15 @@ pub const CHROME_PATH_ENV: &str = "CHROME_PATH";
 const DEFAULT_LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 const GRACEFUL_STOP: Duration = Duration::from_secs(3);
 const DROP_STOP: Duration = Duration::from_millis(1000);
+/// How long a launch waits for a profile whose browser is being stopped.
+const PROFILE_WAIT: Duration = Duration::from_secs(5);
+/// The same if that isn't known: a cancelled launch may only just be about to stop its browser.
+const PROFILE_WAIT_BUSY: Duration = Duration::from_millis(500);
+/// Chromium writes its debugging port and path to this file in the user-data-dir.
+const DEVTOOLS_PORT_FILE: &str = "DevToolsActivePort";
+/// A link to `<host>-<pid>` of the browser process, in the user-data-dir (Linux and macOS).
+#[cfg(unix)]
+const LOCK_FILE: &str = "SingletonLock";
 
 pub static CHROMIUM_CAPABILITIES: Capabilities = Capabilities {
     live_view: LiveViewSupport::None,
@@ -208,8 +218,9 @@ struct LocalBrowser {
     /// Write end of the watchdog's pipe (Unix): closing it makes the watchdog kill the browser.
     watchdog: Option<(Child, ChildStdin)>,
     session: Session,
-    /// Profile directory in use (named profiles only), to refuse a second session on it.
-    profile_dir: Option<PathBuf>,
+    user_data_dir: Option<PathBuf>,
+    /// Keeps other sessions off the profile (persistent sessions only) until the browser stopped.
+    profile: Option<ProfileReservation>,
     /// Run directory (stderr log, ephemeral user-data-dir); removed after the process is gone.
     _run_dir: TempDir,
 }
@@ -219,24 +230,45 @@ impl LocalBrowser {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// The browser process: our child, or a child of it if that is a wrapper script.
+    #[cfg(unix)]
+    fn browser_pid(&self) -> libc::pid_t {
+        let group = self.child.id() as libc::pid_t;
+        let locked_by = || {
+            let lock = fs::read_link(self.user_data_dir.as_ref()?.join(LOCK_FILE)).ok()?;
+            let pid = lock.to_str()?.rsplit_once('-')?.1.parse().ok()?;
+            // SAFETY: getpgid(2) only reads. Another group: the lock of an earlier browser.
+            (pid > 0 && unsafe { libc::getpgid(pid) } == group).then_some(pid)
+        };
+        locked_by().unwrap_or(group)
+    }
+
     fn signal(&mut self, sig: Signal) {
         #[cfg(unix)]
         {
-            let pgid = self.child.id() as libc::pid_t;
-            let raw = match sig {
-                Signal::Term => libc::SIGTERM,
-                Signal::Kill => libc::SIGKILL,
+            let pid = self.child.id() as libc::pid_t;
+            let (target, raw) = match sig {
+                // Only the browser process: it ends its helpers itself, after the network
+                // service has written the cookies.
+                Signal::Term => (self.browser_pid(), libc::SIGTERM),
+                Signal::Kill => (-pid, libc::SIGKILL),
             };
-            // SAFETY: plain kill(2) on the browser's own process group (created with
+            // SAFETY: plain kill(2) on the browser or its own process group (created with
             // process_group(0), so pgid == pid of the browser).
             unsafe {
-                libc::kill(-pgid, raw);
+                libc::kill(target, raw);
             }
         }
         #[cfg(not(unix))]
         {
             let _ = sig;
             let _ = self.child.kill();
+        }
+    }
+
+    fn announce_stop(&self) {
+        if let Some(profile) = &self.profile {
+            profile.announce_stop();
         }
     }
 
@@ -250,6 +282,7 @@ impl LocalBrowser {
 
     /// Synchronous stop: SIGTERM, wait up to `grace`, then SIGKILL. Used from `Drop`.
     fn stop_blocking(&mut self, grace: Duration) {
+        self.announce_stop();
         if self.is_running() {
             self.signal(Signal::Term);
             let deadline = Instant::now() + grace;
@@ -264,6 +297,7 @@ impl LocalBrowser {
 
     /// Asynchronous stop: SIGTERM (lets Chromium write its profile), then SIGKILL.
     async fn stop(mut self) {
+        self.announce_stop();
         if self.is_running() {
             self.signal(Signal::Term);
             let deadline = Instant::now() + GRACEFUL_STOP;
@@ -294,10 +328,59 @@ enum Signal {
 
 type Registry = Arc<Mutex<HashMap<String, LocalBrowser>>>;
 
-fn lock(registry: &Registry) -> MutexGuard<'_, HashMap<String, LocalBrowser>> {
-    registry
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The profile directories in use, and whether their browser is being stopped.
+type ProfilesInUse = Arc<Mutex<HashMap<PathBuf, bool>>>;
+
+/// A profile directory that a launching or running browser (or a deletion) uses; released on
+/// drop.
+struct ProfileReservation {
+    dir: PathBuf,
+    in_use: ProfilesInUse,
+}
+
+impl ProfileReservation {
+    /// Fails if another session uses the profile. If that one is being stopped, e.g. because its
+    /// launch was cancelled, this waits for the end of its browser.
+    async fn new(profiles: &ProfilesInUse, dir: &Path, name: &str) -> Result<Self> {
+        let start = Instant::now();
+        loop {
+            let limit = match lock(profiles).entry(dir.to_path_buf()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(false);
+                    break;
+                }
+                Entry::Occupied(stopping) if *stopping.get() => PROFILE_WAIT,
+                Entry::Occupied(_) => PROFILE_WAIT_BUSY,
+            };
+            if start.elapsed() >= limit {
+                return Err(Error::invalid(
+                    "profile",
+                    format!("'{name}' is in use by another session"),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            in_use: profiles.clone(),
+        })
+    }
+
+    fn announce_stop(&self) {
+        lock(&self.in_use).insert(self.dir.clone(), true);
+    }
+}
+
+impl Drop for ProfileReservation {
+    fn drop(&mut self) {
+        lock(&self.in_use).remove(&self.dir);
+    }
 }
 
 /// Local browser provider. Dropping it stops every browser it started.
@@ -306,6 +389,7 @@ pub struct LocalProvider {
     profiles_dir: PathBuf,
     caps: &'static Capabilities,
     browsers: Registry,
+    profiles_in_use: ProfilesInUse,
     counter: AtomicU64,
 }
 
@@ -334,6 +418,7 @@ impl LocalProvider {
             opts: local,
             caps,
             browsers: Arc::new(Mutex::new(HashMap::new())),
+            profiles_in_use: ProfilesInUse::default(),
             counter: AtomicU64::new(0),
         })
     }
@@ -416,11 +501,11 @@ impl LocalProvider {
         let stderr_path = run_dir.path().join("stderr.log");
         let stderr = fs::File::create(&stderr_path)?;
 
-        let (args, user_data_dir, profile_dir, port) = match self.opts.engine {
+        let (args, user_data_dir, reservation, port) = match self.opts.engine {
             LocalEngine::Chromium => {
-                let (user_data_dir, profile_dir) = self.user_data_dir(opts, run_dir.path())?;
+                let (user_data_dir, reservation) = self.user_data_dir(opts, run_dir.path()).await?;
                 let args = self.chromium_args(opts, &user_data_dir)?;
-                (args, Some(user_data_dir), profile_dir, None)
+                (args, Some(user_data_dir), reservation, None)
             }
             LocalEngine::Lightpanda => {
                 let port = free_port()?;
@@ -448,6 +533,9 @@ impl LocalProvider {
             // signal the browser together with its helper processes.
             cmd.process_group(0);
         }
+        // Chromium leaves this file behind when it exits, and a profile that another process uses
+        // has that browser's: only what the new browser writes counts.
+        let previous_url = user_data_dir.as_deref().and_then(read_devtools_port);
         let child = cmd
             .spawn()
             .map_err(|e| Error::Launch(format!("cannot start {}: {e}", binary.display())))?;
@@ -463,7 +551,8 @@ impl LocalProvider {
             child,
             watchdog,
             session,
-            profile_dir,
+            user_data_dir,
+            profile: reservation,
             _run_dir: run_dir,
         };
 
@@ -476,8 +565,10 @@ impl LocalProvider {
                     binary.display()
                 )));
             }
-            let found = match (&user_data_dir, port) {
-                (Some(dir), _) => read_devtools_port(dir),
+            let found = match (&browser.user_data_dir, port) {
+                (Some(dir), _) => {
+                    read_devtools_port(dir).filter(|url| previous_url.as_ref() != Some(url))
+                }
                 (None, Some(port)) => probe_lightpanda(port).await,
                 (None, None) => None,
             };
@@ -503,12 +594,12 @@ impl LocalProvider {
         Ok(browser)
     }
 
-    /// The user-data-dir for a session and, for named profiles, the profile directory it locks.
-    fn user_data_dir(
+    /// The user-data-dir for a session and, for a persistent one, the reservation of its profile.
+    async fn user_data_dir(
         &self,
         opts: &SessionOptions,
         run_dir: &Path,
-    ) -> Result<(PathBuf, Option<PathBuf>)> {
+    ) -> Result<(PathBuf, Option<ProfileReservation>)> {
         let Some(profile) = opts.profile.as_ref().and_then(|p| p.profile.as_ref()) else {
             let dir = run_dir.join("user-data");
             fs::create_dir_all(&dir)?;
@@ -517,20 +608,11 @@ impl LocalProvider {
         let persist = opts.profile.as_ref().is_some_and(|p| p.persist);
         let source = self.profile_path(profile)?;
         if persist {
-            if lock(&self.browsers)
-                .values()
-                .any(|b| b.profile_dir.as_deref() == Some(source.as_path()))
-            {
-                return Err(Error::invalid(
-                    "profile",
-                    format!(
-                        "'{}' is in use by another running session",
-                        profile.as_str()
-                    ),
-                ));
-            }
+            self.free_profiles_of_ended_browsers();
+            let reservation =
+                ProfileReservation::new(&self.profiles_in_use, &source, profile.as_str()).await?;
             fs::create_dir_all(&source)?;
-            Ok((source.clone(), Some(source)))
+            Ok((source, Some(reservation)))
         } else {
             // Without persist the session works on a copy, so its changes are thrown away.
             if !source.is_dir() {
@@ -542,6 +624,16 @@ impl LocalProvider {
             let dir = run_dir.join("user-data");
             copy_dir(&source, &dir)?;
             Ok((dir, None))
+        }
+    }
+
+    /// A browser that crashed or was closed by the user stays registered until its session is
+    /// closed, but must not keep its profile.
+    fn free_profiles_of_ended_browsers(&self) {
+        for browser in lock(&self.browsers).values_mut() {
+            if !browser.is_running() {
+                browser.profile = None;
+            }
         }
     }
 
@@ -718,15 +810,9 @@ impl BrowserProvider for LocalProvider {
     async fn delete_profile(&self, profile: &ProfileRef) -> Result<()> {
         self.require_profiles()?;
         let path = self.profile_path(profile)?;
-        if lock(&self.browsers)
-            .values()
-            .any(|b| b.profile_dir.as_deref() == Some(path.as_path()))
-        {
-            return Err(Error::invalid(
-                "profile",
-                format!("'{}' is in use by a running session", profile.as_str()),
-            ));
-        }
+        self.free_profiles_of_ended_browsers();
+        let _reservation =
+            ProfileReservation::new(&self.profiles_in_use, &path, profile.as_str()).await?;
         if !path.is_dir() {
             return Err(Error::NotFound(format!(
                 "local profile '{}'",
@@ -764,7 +850,7 @@ fn local_profile(name: &str, path: &Path) -> Profile {
 
 /// `ws://127.0.0.1:<port><path>` from Chromium's `DevToolsActivePort` file.
 fn read_devtools_port(user_data_dir: &Path) -> Option<String> {
-    let content = fs::read_to_string(user_data_dir.join("DevToolsActivePort")).ok()?;
+    let content = fs::read_to_string(user_data_dir.join(DEVTOOLS_PORT_FILE)).ok()?;
     let mut lines = content.lines();
     let port: u16 = lines.next()?.trim().parse().ok()?;
     let path = lines.next()?.trim();
@@ -806,7 +892,7 @@ fn read_tail(path: &Path) -> String {
     }
 }
 
-/// Copy a profile directory, skipping Chromium's lock files. The profile may be in use: what
+/// Copy a profile directory, skipping Chromium's lock files and debugging port. The profile may be in use: what
 /// the browser deletes while the copy runs is left out.
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
@@ -817,7 +903,7 @@ fn copy_entries(entries: fs::ReadDir, to: &Path) -> Result<()> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with("Singleton") {
+        if name.to_string_lossy().starts_with("Singleton") || name == DEVTOOLS_PORT_FILE {
             continue;
         }
         let target = to.join(&name);
@@ -886,6 +972,7 @@ mod tests {
         fs::create_dir_all(from.join("sub")).unwrap();
         fs::write(from.join("sub/kept"), "kept").unwrap();
         fs::write(from.join("SingletonLock"), "").unwrap();
+        fs::write(from.join(DEVTOOLS_PORT_FILE), "").unwrap();
         let done = AtomicBool::new(false);
         let failed = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -914,6 +1001,7 @@ mod tests {
             failed
         });
         assert!(failed.is_none(), "{failed:?}");
+        assert!(!root.path().join("to0").join(DEVTOOLS_PORT_FILE).exists());
         assert!(copy_dir(&root.path().join("missing"), &root.path().join("to")).is_err());
     }
 

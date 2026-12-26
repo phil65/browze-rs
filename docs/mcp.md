@@ -34,5 +34,5 @@ too.
 `{"max_duration": 600, "viewport": "1280x720", "labels": ["job=crawl"]}`.
 
 The sessions an agent has created are closed when the server stops, except those created with
-`keep: true`. The CDP and live-view URLs contain access tokens, so only `create_session` and
+`keep: true` (hosted providers only: a local browser always stops with the server). The CDP and live-view URLs contain access tokens, so only `create_session` and
 `live_view_url` return them; the others need `reveal: true`.

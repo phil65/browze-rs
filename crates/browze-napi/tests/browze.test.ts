@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { type Session, open, version } from "../index.js";
 
 const TOKEN = "SECRET-TOKEN-123";
@@ -109,7 +109,32 @@ describe("steel (mocked)", () => {
     expect(() => b.validate({ keepAlive: false })).toThrow("[unsupported]");
     await expect(b.launch({ region: "mars-1" })).rejects.toThrow("[invalid_option]");
     await expect(b.launch({ proxy: { type: "teleport" } as any })).rejects.toThrow("proxy");
+    await expect(b.launch({ proxy: { type: "managed", countryCode: "DE" } as any })).rejects.toThrow("unknown field");
     expect(seen.filter((s) => s.method === "POST").length).toBe(posts);
+  });
+
+  test("unknown options reject before any request", async () => {
+    const requests = seen.length;
+    const b = browsers();
+    await expect(async () => b.launch({ max_duration: 60 } as any)).toThrow("unknown option 'max_duration'");
+    await expect(async () => b.createSession({ profile_id: "p" } as any)).toThrow("unknown option");
+    await expect(async () => b.listSessions({ label: {} } as any)).toThrow("unknown option 'label'");
+    expect(() => b.validate({ start_url: "https://example.com" } as any)).toThrow("unknown option");
+    expect(() => open("steel", { base_url: baseUrl, apiKey: "k" } as any)).toThrow("unknown option 'base_url'");
+    expect(seen.length).toBe(requests);
+  });
+
+  test("every documented option is known", async () => {
+    const types = readFileSync(new URL("../index.d.ts", import.meta.url), "utf8");
+    const unset = (name: string) => {
+      const body = types.split(`export interface ${name} {`)[1].split("\n}")[0];
+      const keys = [...body.matchAll(/^ {2}(\w+)\??:/gm)].map((m) => [m[1], undefined]);
+      expect(keys.length).toBeGreaterThan(2);
+      return Object.fromEntries(keys);
+    };
+    const b = open("steel", { ...unset("ClientOptions"), baseUrl, apiKey: "k" });
+    b.validate(unset("SessionOptions"));
+    expect(await b.listSessions(unset("ListFilter"))).toHaveLength(1);
   });
 
   test("proxy and extra", async () => {
@@ -128,6 +153,16 @@ describe("steel (mocked)", () => {
     expect(list[0].owned).toBe(false);
     expect(await b.reap()).toEqual([SID]);
     expect(releases()).toBe(before + 1);
+  });
+
+  test("numbers that are no whole number in range reject", async () => {
+    const requests = seen.length;
+    const b = browsers();
+    for (const width of [-1, 1280.5, 2 ** 32, Number.NaN]) {
+      await expect(b.launch({ viewport: { width, height: 600 } })).rejects.toThrow("viewport.width");
+    }
+    await expect(b.listSessions({ limit: -1 })).rejects.toThrow("limit");
+    expect(seen.length).toBe(requests);
   });
 
   test("errors carry their kind", async () => {
@@ -176,7 +211,7 @@ function alive(pid: number): boolean {
 describe("local", () => {
   const chrome = findChrome();
   test.skipIf(!chrome || process.platform === "win32")("browser lives with its session", async () => {
-    const b = open("local", { noSandbox: true });
+    const b = open("local", { noSandbox: true, launchTimeout: 60 });
     let pid = 0;
     {
       await using session: Session = await b.launch({ viewport: { width: 800, height: 600 } });
@@ -187,5 +222,5 @@ describe("local", () => {
     }
     expect(await waitFor(() => !alive(pid), 5000)).toBe(true);
     // A cold browser start on a CI runner plus the wait above exceed bun's 5 s default.
-  }, 30_000);
+  }, 90_000);
 });

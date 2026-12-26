@@ -10,13 +10,31 @@ use std::path::PathBuf;
 
 use browze::{
     Browsers, ClientOptions, Error, ListFilter, LiveViewMode, LocalEngine, LocalOptions, Profile,
-    ProfileRef, ProviderKind, Session, SessionGuard,
+    ProfileRef, ProviderKind, Session, SessionGuard, SessionStatus,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use serde_json::Value;
 
 pub use options::{SessionArgs, parse_labels};
+
+/// Like the macro of the standard library, but a reader that has gone (`| head -1`) doesn't
+/// panic: `session new` must still keep or close its session.
+macro_rules! println {
+    ($($arg:tt)*) => { write_line(std::io::stdout(), format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { write_line(std::io::stderr(), format_args!($($arg)*)) };
+}
+
+fn write_line(mut out: impl std::io::Write, line: std::fmt::Arguments<'_>) {
+    match writeln!(out, "{line}") {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => {
+            panic!("failed to write output: {err}")
+        }
+        _ => {}
+    }
+}
 
 /// The command name (the project name).
 const BIN: &str = browze::NAME;
@@ -164,7 +182,7 @@ pub enum SessionCommand {
     ///
     /// Hosted sessions keep running after the command exits (until their timeout or `session
     /// close`), unless --wait is given. A local browser lives as long as the command: it waits
-    /// for Ctrl-C.
+    /// for Ctrl-C, or until the browser ends (an error, unless --max-duration ended it).
     New {
         #[command(flatten)]
         options: Box<SessionArgs>,
@@ -193,7 +211,7 @@ pub enum SessionCommand {
         #[arg(long)]
         reveal: bool,
     },
-    /// Close sessions.
+    /// Close sessions. One that cannot be closed does not keep the others from being closed.
     Close {
         #[arg(required = true)]
         ids: Vec<String>,
@@ -413,7 +431,9 @@ pub async fn run(cli: Cli) -> Result<(), Error> {
                 .map_err(|e| Error::Config(format!("MCP server: {e}")))
         }
         Command::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), BIN, &mut std::io::stdout());
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), BIN, &mut script);
+            println!("{}", String::from_utf8_lossy(&script).trim_end());
             Ok(())
         }
     }
@@ -614,15 +634,62 @@ async fn run_session(global: &GlobalArgs, cmd: SessionCommand) -> Result<(), Err
             Ok(())
         }
         SessionCommand::Close { ids } => {
-            for id in &ids {
-                browsers.close_session(id).await?;
+            let (mut closed, mut gone, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+            let mut first_error = None;
+            for id in ids {
+                let result = browsers.close_session(&id).await;
+                // The providers answer the close of an ended session differently, some with the
+                // 404 that a wrong id or address gets too: ask whether they know that it ended.
+                let ended = result.is_err()
+                    && browsers.get_session(&id).await.is_ok_and(|s| {
+                        matches!(
+                            s.status,
+                            SessionStatus::Stopped
+                                | SessionStatus::TimedOut
+                                | SessionStatus::Failed
+                        )
+                    });
+                match result {
+                    Ok(()) => {
+                        if !json {
+                            println!("closed {id}");
+                        }
+                        closed.push(id);
+                    }
+                    Err(_) if ended => {
+                        if !json {
+                            println!("{id} is already gone");
+                        }
+                        gone.push(id);
+                    }
+                    Err(err) => {
+                        if !json {
+                            let hint = match err {
+                                Error::NotFound(_) => {
+                                    " (wrong id, provider or --base-url, or it ended and the provider does not say so)"
+                                }
+                                _ => "",
+                            };
+                            eprintln!("cannot close {id}: {err}{hint}");
+                        }
+                        failed.push(serde_json::json!({
+                            "id": id, "kind": err.kind(), "message": err.to_string(),
+                        }));
+                        first_error.get_or_insert(err);
+                    }
+                }
             }
             if json {
-                print_json(&serde_json::json!({"closed": ids}));
-            } else {
-                ids.iter().for_each(|id| println!("closed {id}"));
+                let mut out = serde_json::json!({"closed": closed});
+                if !gone.is_empty() {
+                    out["already_gone"] = gone.into();
+                }
+                if !failed.is_empty() {
+                    out["failed"] = failed.into();
+                }
+                print_json(&out);
             }
-            Ok(())
+            first_error.map_or(Ok(()), Err)
         }
         SessionCommand::CloseAll {
             all,
@@ -678,6 +745,24 @@ async fn run_session(global: &GlobalArgs, cmd: SessionCommand) -> Result<(), Err
     }
 }
 
+/// Wait until a local browser has ended without a signal to this process. An error, unless its
+/// maximum duration ended it: the provider forgets the session then.
+async fn local_browser_end(guard: &SessionGuard) -> Result<(), Error> {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        match guard.refresh().await {
+            Ok(session) if session.status.is_active() => {}
+            Ok(_) => {
+                return Err(Error::Io(std::io::Error::other(
+                    "the browser crashed or was closed",
+                )));
+            }
+            Err(Error::NotFound(_)) => return Ok(()),
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 async fn hold_until_signal(
     guard: SessionGuard,
     mut shutdown: ShutdownSignal,
@@ -692,8 +777,17 @@ async fn hold_until_signal(
         };
         eprintln!("{what} until Ctrl-C (or SIGTERM); then the session is closed");
     }
-    shutdown.recv().await;
+    let ended = tokio::select! {
+        () = shutdown.recv() => None,
+        ended = local_browser_end(&guard), if local => Some(ended),
+    };
     guard.close().await?;
+    if let Some(ended) = ended {
+        ended?;
+        if !json {
+            eprintln!("the browser reached its maximum duration");
+        }
+    }
     if !json {
         eprintln!("closed {}", guard.id);
     }

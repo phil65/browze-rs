@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use browze::providers::browserbase::BrowserbaseProvider;
@@ -13,7 +14,7 @@ use common::Spec;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use wiremock::matchers::{body_json, header, method, path, query_param};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const ID: &str = "bb-session-1";
 const TOKEN: &str = "SIGNING-KEY-XYZ";
@@ -214,6 +215,32 @@ async fn list_queries_running_and_pending_with_metadata() {
     assert_eq!(closed, vec!["a", "b"]);
     // Listing statuses.
     let _ = ListFilter::all();
+}
+
+#[tokio::test]
+async fn list_finds_a_session_that_starts_running_meanwhile() {
+    let server = MockServer::start().await;
+    // PENDING during the first query, RUNNING from then on.
+    let queries = AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path("/v1/sessions"))
+        .respond_with(move |request: &Request| {
+            let status = match queries.fetch_add(1, Ordering::SeqCst) {
+                0 => "PENDING",
+                _ => "RUNNING",
+            };
+            let asked = request.url.query_pairs().any(|(_, v)| v == status);
+            let sessions = asked.then(|| session_json("a", status, json!({})));
+            ResponseTemplate::new(200).set_body_json(Vec::from_iter(sessions))
+        })
+        .mount(&server)
+        .await;
+    let sessions = browsers(&server)
+        .list_sessions(&ListFilter::active())
+        .await
+        .unwrap();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_eq!(sessions[0].status, SessionStatus::Running);
 }
 
 #[tokio::test]

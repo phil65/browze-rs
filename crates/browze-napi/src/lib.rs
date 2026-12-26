@@ -10,7 +10,8 @@ use browze::{
     LocalOptions, Method, Profile, ProfileRef, ProfileUse, ProviderKind, Session, SessionGuard,
     SessionOptions, Viewport,
 };
-use napi::bindgen_prelude::{Error as NapiError, Status};
+use napi::bindgen_prelude::{Error as NapiError, FromNapiValue, Object, Status};
+use napi::sys;
 use napi_derive::napi;
 
 /// Errors carry the variant in their message prefix (`[unsupported] ...`) and as `code`.
@@ -35,6 +36,73 @@ fn secs(name: &str, value: Option<f64>) -> napi::Result<Option<Duration>> {
                 .map_err(|_| invalid(format!("{name} must be a non-negative number of seconds")))
         })
         .transpose()
+}
+
+/// An option object: its keys, as in `index.d.ts`.
+pub trait Options: FromNapiValue {
+    const KEYS: &'static [&'static str];
+}
+
+/// Rejects unknown keys. Napi ignores them, so a misspelled option would be dropped silently.
+pub struct Checked<T>(T);
+
+impl<T: Options> FromNapiValue for Checked<T> {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> napi::Result<Self> {
+        // SAFETY: the caller passes a valid env and value.
+        let object = unsafe { Object::from_napi_value(env, value)? };
+        for key in Object::keys(&object)? {
+            if !T::KEYS.contains(&key.as_str()) {
+                return Err(invalid(format!(
+                    "unknown option '{key}' (expected one of: {})",
+                    T::KEYS.join(", ")
+                )));
+            }
+        }
+        // SAFETY: as above.
+        unsafe { T::from_napi_value(env, value) }.map(Self)
+    }
+}
+
+impl Options for JsClientOptions {
+    const KEYS: &'static [&'static str] = &[
+        "apiKey",
+        "baseUrl",
+        "projectId",
+        "httpTimeout",
+        "clientId",
+        "chrome",
+        "engine",
+        "noSandbox",
+        "profilesDir",
+        "browserArgs",
+        "launchTimeout",
+    ];
+}
+
+impl Options for JsSessionOptions {
+    const KEYS: &'static [&'static str] = &[
+        "maxDuration",
+        "idleTimeout",
+        "keepAlive",
+        "viewport",
+        "headless",
+        "region",
+        "proxy",
+        "stealth",
+        "solveCaptchas",
+        "profile",
+        "profileId",
+        "persistProfile",
+        "record",
+        "extensionIds",
+        "labels",
+        "startUrl",
+        "extra",
+    ];
+}
+
+impl Options for JsListFilter {
+    const KEYS: &'static [&'static str] = &["all", "labels", "limit"];
 }
 
 #[napi(object, js_name = "ClientOptions")]
@@ -63,8 +131,8 @@ pub struct JsClientOptions {
     pub launch_timeout: Option<f64>,
 }
 
-fn client_options(o: Option<JsClientOptions>) -> napi::Result<ClientOptions> {
-    let o = o.unwrap_or_default();
+fn client_options(o: Option<Checked<JsClientOptions>>) -> napi::Result<ClientOptions> {
+    let o = o.map(|Checked(o)| o).unwrap_or_default();
     let mut opts = ClientOptions::default();
     opts.api_key = o.api_key.map(Into::into);
     opts.base_url = o.base_url;
@@ -84,10 +152,21 @@ fn client_options(o: Option<JsClientOptions>) -> napi::Result<ClientOptions> {
     Ok(opts)
 }
 
+/// A whole number. Napi would convert to u32 like JavaScript's `>>> 0`: -1 becomes 4294967295.
+fn whole_number(name: &str, value: f64) -> napi::Result<u32> {
+    if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
+        Ok(value as u32)
+    } else {
+        Err(invalid(format!(
+            "{name} must be a non-negative whole number, got {value}"
+        )))
+    }
+}
+
 #[napi(object, js_name = "Viewport")]
 pub struct JsViewport {
-    pub width: u32,
-    pub height: u32,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// Options of a new session. Unset = provider default; an option the provider cannot honour
@@ -126,13 +205,18 @@ pub struct JsSessionOptions {
     pub extra: Option<serde_json::Value>,
 }
 
-fn session_options(o: Option<JsSessionOptions>) -> napi::Result<SessionOptions> {
-    let a = o.unwrap_or_default();
+fn session_options(o: Option<Checked<JsSessionOptions>>) -> napi::Result<SessionOptions> {
+    let a = o.map(|Checked(o)| o).unwrap_or_default();
     let mut o = SessionOptions::default();
     o.max_duration = secs("maxDuration", a.max_duration)?;
     o.idle_timeout = secs("idleTimeout", a.idle_timeout)?;
     o.keep_alive = a.keep_alive;
-    o.viewport = a.viewport.map(|v| Viewport::new(v.width, v.height));
+    if let Some(v) = a.viewport {
+        o.viewport = Some(Viewport::new(
+            whole_number("viewport.width", v.width)?,
+            whole_number("viewport.height", v.height)?,
+        ));
+    }
     o.headless = a.headless;
     o.region = a.region;
     if let Some(proxy) = a.proxy {
@@ -166,7 +250,7 @@ pub struct JsListFilter {
     /// Include stopped sessions.
     pub all: Option<bool>,
     pub labels: Option<HashMap<String, String>>,
-    pub limit: Option<u32>,
+    pub limit: Option<f64>,
 }
 
 #[napi(object, js_name = "ProfileSelector")]
@@ -272,23 +356,27 @@ impl From<&browze::Capabilities> for JsCapabilities {
 }
 
 /// Open a provider: "local", "steel", "browserbase" or "kernel".
-#[napi]
-pub fn open(provider: String, options: Option<JsClientOptions>) -> napi::Result<JsBrowsers> {
+#[napi(ts_args_type = "provider: string, options?: ClientOptions | undefined | null")]
+pub fn open(
+    provider: String,
+    options: Option<Checked<JsClientOptions>>,
+) -> napi::Result<JsBrowsers> {
     let kind: ProviderKind = provider.parse().map_err(to_napi)?;
     let inner = Browsers::open(kind, client_options(options)?).map_err(to_napi)?;
     Ok(JsBrowsers { inner })
 }
 
 /// The first provider with an API key in the environment, else the local provider.
-#[napi]
-pub fn open_auto(options: Option<JsClientOptions>) -> napi::Result<JsBrowsers> {
-    let options = options.unwrap_or_default();
-    if options.api_key.is_some() || options.base_url.is_some() {
+#[napi(ts_args_type = "options?: ClientOptions | undefined | null")]
+pub fn open_auto(options: Option<Checked<JsClientOptions>>) -> napi::Result<JsBrowsers> {
+    if let Some(Checked(o)) = &options
+        && (o.api_key.is_some() || o.base_url.is_some())
+    {
         return Err(invalid(
             "apiKey / baseUrl need an explicit provider: use open()",
         ));
     }
-    let inner = Browsers::open_auto(client_options(Some(options))?).map_err(to_napi)?;
+    let inner = Browsers::open_auto(client_options(options)?).map_err(to_napi)?;
     Ok(JsBrowsers { inner })
 }
 
@@ -322,26 +410,29 @@ impl JsBrowsers {
     }
 
     /// Check options without starting anything (throws on unsupported or invalid options).
-    #[napi]
-    pub fn validate(&self, options: Option<JsSessionOptions>) -> napi::Result<()> {
+    #[napi(ts_args_type = "options?: SessionOptions | undefined | null")]
+    pub fn validate(&self, options: Option<Checked<JsSessionOptions>>) -> napi::Result<()> {
         self.inner
             .validate(&session_options(options)?)
             .map_err(to_napi)
     }
 
     /// Start an owned session: `await using session = await browsers.launch({...})`.
-    #[napi]
-    pub async fn launch(&self, options: Option<JsSessionOptions>) -> napi::Result<JsSession> {
+    #[napi(ts_args_type = "options?: SessionOptions | undefined | null")]
+    pub async fn launch(
+        &self,
+        options: Option<Checked<JsSessionOptions>>,
+    ) -> napi::Result<JsSession> {
         let opts = session_options(options)?;
         let guard = self.inner.launch(&opts).await.map_err(to_napi)?;
         Ok(JsSession::new_owned(self.inner.clone(), guard))
     }
 
     /// Start a session without ownership (not closed when the object goes away).
-    #[napi]
+    #[napi(ts_args_type = "options?: SessionOptions | undefined | null")]
     pub async fn create_session(
         &self,
-        options: Option<JsSessionOptions>,
+        options: Option<Checked<JsSessionOptions>>,
     ) -> napi::Result<JsSession> {
         let opts = session_options(options)?;
         let s = self.inner.create_session(&opts).await.map_err(to_napi)?;
@@ -355,19 +446,21 @@ impl JsBrowsers {
     }
 
     /// List sessions (active ones unless `all`).
-    #[napi]
+    #[napi(ts_args_type = "filter?: ListFilter | undefined | null")]
     pub async fn list_sessions(
         &self,
-        filter: Option<JsListFilter>,
+        filter: Option<Checked<JsListFilter>>,
     ) -> napi::Result<Vec<JsSession>> {
-        let f = filter.unwrap_or_default();
+        let f = filter.map(|Checked(f)| f).unwrap_or_default();
         let mut filter = if f.all.unwrap_or(false) {
             ListFilter::all()
         } else {
             ListFilter::active()
         };
         filter.labels = f.labels.unwrap_or_default().into_iter().collect();
-        filter.limit = f.limit.map(|l| l as usize);
+        if let Some(limit) = f.limit {
+            filter.limit = Some(whole_number("limit", limit)? as usize);
+        }
         let list = self.inner.list_sessions(&filter).await.map_err(to_napi)?;
         Ok(list
             .into_iter()

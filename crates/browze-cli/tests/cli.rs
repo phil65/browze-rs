@@ -145,6 +145,77 @@ async fn session_commands_against_mocked_steel() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn session_close_tries_every_id() {
+    let server = MockServer::start().await;
+    for (id, status) in [("gone", 404), ("broken", 500), ("s1", 200), ("s2", 200)] {
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/sessions/{id}/release")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({"message": "m"})))
+            .mount(&server)
+            .await;
+    }
+    let mut ended = steel_session("gone");
+    ended["status"] = json!("released");
+    Mock::given(method("GET"))
+        .and(path("/v1/sessions/gone"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(ended))
+        .mount(&server)
+        .await;
+    let base = server.uri();
+    let close = async |flags: &[&'static str], ids: &[&'static str]| {
+        let mut args = vec!["-p", "steel", "--api-key", "k", "--base-url"];
+        let base: &'static str = Box::leak(base.clone().into_boxed_str());
+        args.push(base);
+        args.extend(flags);
+        args.extend(["session", "close"]);
+        args.extend(ids);
+        tokio::task::spawn_blocking(move || run(&args))
+            .await
+            .unwrap()
+    };
+
+    let (code, out, err) = close(&[], &["gone", "broken", "s1", "s2"]).await;
+    assert_eq!(code, 1);
+    assert_eq!(out, "gone is already gone\nclosed s1\nclosed s2\n");
+    assert!(err.contains("cannot close broken: "), "{err}");
+
+    let (code, out, err) = close(&["--json"], &["s1", "broken", "gone"]).await;
+    assert_eq!(code, 1);
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["closed"], json!(["s1"]));
+    assert_eq!(out["already_gone"], json!(["gone"]));
+    assert_eq!(out["failed"][0]["id"], "broken");
+    assert_eq!(out["failed"][0]["kind"], "api");
+    let err: Value = serde_json::from_str(&err).unwrap();
+    assert_eq!(err["error"]["kind"], "api");
+
+    let (code, out, err) = close(&["--json"], &["gone", "s2"]).await;
+    assert_eq!((code, err.as_str()), (0, ""));
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out, json!({"closed": ["s2"], "already_gone": ["gone"]}));
+
+    // The provider does not know the id: a typing error must not look like a closed session.
+    let (code, out, err) = close(&[], &["typo", "s1"]).await;
+    assert_eq!((code, out.as_str()), (1, "closed s1\n"));
+    assert!(err.contains("cannot close typo: not found"), "{err}");
+    assert!(err.contains("(wrong id, provider or --base-url"), "{err}");
+
+    let (code, out, _) = close(&["--json"], &["typo"]).await;
+    assert_eq!(code, 1);
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["failed"][0]["kind"], "not_found");
+    assert!(out.get("already_gone").is_none());
+}
+
+/// A local session of another process is not known here, which does not mean that it has ended.
+#[test]
+fn session_close_of_an_unknown_local_session_fails() {
+    let (code, out, err) = run(&["-p", "local", "session", "close", "local-1"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.contains("cannot close local-1: not found"), "{err}");
+}
+
 #[test]
 fn providers_and_usage_errors() {
     let (code, out, _) = run(&["providers", "--json"]);
@@ -158,20 +229,20 @@ fn providers_and_usage_errors() {
     assert!(err.contains("unknown provider"), "{err}");
 }
 
-/// `session new` on the local provider holds the browser until SIGTERM, then closes it.
+/// `session new` on the local provider, once it has printed the session; `None` without a browser.
 #[cfg(unix)]
-#[test]
-fn local_session_new_waits_and_cleans_up() {
+fn local_session_new(args: &[&str]) -> Option<(std::process::Child, Value)> {
     let mut local = browze::LocalOptions::default();
     local.no_sandbox = true;
     if browze::providers::local::find_binary(&local).is_err() {
         eprintln!("SKIPPED: no Chrome/Chromium found");
-        return;
+        return None;
     }
     let mut child = bin()
         .args(["-p", "local", "--no-sandbox", "--json", "session", "new"])
+        .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
@@ -188,6 +259,16 @@ fn local_session_new_waits_and_cleans_up() {
             break v;
         }
         assert!(Instant::now() < deadline);
+    };
+    Some((child, session))
+}
+
+/// `session new` on the local provider holds the browser until SIGTERM, then closes it.
+#[cfg(unix)]
+#[test]
+fn local_session_new_waits_and_cleans_up() {
+    let Some((mut child, session)) = local_session_new(&[]) else {
+        return;
     };
     let pid = session["raw"]["pid"].as_u64().unwrap() as i32;
     assert!(
@@ -209,6 +290,48 @@ fn local_session_new_waits_and_cleans_up() {
         unsafe { libc::kill(-pid, 0) != 0 }
     });
     assert!(gone, "browser outlived `session new`");
+}
+
+#[cfg(unix)]
+fn output_soon(mut child: std::process::Child) -> std::process::Output {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("still running");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// It doesn't wait on when the browser is gone.
+#[cfg(unix)]
+#[test]
+fn local_session_new_ends_with_the_browser() {
+    let Some((child, _)) = local_session_new(&["--max-duration", "1"]) else {
+        return;
+    };
+    let out = output_soon(child);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+
+    let (child, session) = local_session_new(&[]).unwrap();
+    // SAFETY: plain kill(2) on the browser.
+    unsafe {
+        libc::kill(
+            session["raw"]["pid"].as_i64().unwrap() as i32,
+            libc::SIGKILL,
+        );
+    }
+    let out = output_soon(child);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("crashed")
+    );
 }
 
 /// SIGTERM while `create_session` waits for the provider: the session is closed all the same.
@@ -274,4 +397,26 @@ async fn mcp_closes_a_session_that_is_being_started() {
     assert!(status.success(), "{status:?}");
     assert_eq!(posts().await, ["/v1/sessions", "/v1/sessions/s1/release"]);
     drop(stdin);
+}
+
+/// The reader of the output may be gone (`| head -1`): the new session still keeps running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_output_pipe_is_not_an_error() {
+    let server = steel_mock().await;
+    let base = server.uri();
+    let out = tokio::task::spawn_blocking(move || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        bin()
+            .args(["-p", "steel", "--base-url", &base, "session", "new"])
+            .stdout(writer)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("the session keeps running"), "{err}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }

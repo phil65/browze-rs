@@ -193,7 +193,7 @@ impl SessionGuard {
 |---|---|---|---|---|
 | create | `POST /v1/sessions` | `POST /v1/sessions` | `POST /browsers` | spawn browser |
 | get | `GET /v1/sessions/{id}` | `GET /v1/sessions/{id}` | `GET /browsers/{id}` | registry |
-| list | `GET /v1/sessions?status=live&metadata[k]=v&limit&cursorId` | `GET /v1/sessions?status=RUNNING` and `=PENDING`, `q=user_metadata['k']:'v'` (first label; rest client-side) | `GET /browsers?status=active&tags[k]=v&limit&offset` | registry (this process) |
+| list | `GET /v1/sessions?status=live&metadata[k]=v&limit&cursorId` | `GET /v1/sessions?status=PENDING`, then `=RUNNING`, `q=user_metadata['k']:'v'` (first label; rest client-side) | `GET /browsers?status=active&tags[k]=v&limit&offset` | registry (this process) |
 | close | `POST /v1/sessions/{id}/release` | `POST /v1/sessions/{id}` `{"status":"REQUEST_RELEASE"}` | `DELETE /browsers/{id}` | SIGTERM, 3 s, SIGKILL (process group) |
 | live view | `debugUrl` (in the session); read-only: `+ interactive=false` | `GET /v1/sessions/{id}/debug` → `debuggerFullscreenUrl`; read-only: `Unsupported` | `POST /browsers/{id}/live_view {scope: control / read}`; `browser_live_view_url` in the session | `Unsupported` |
 | auth | `steel-api-key` (none for self-hosted without a key) | `X-BB-API-Key` | `Authorization: Bearer` | — |
@@ -246,12 +246,19 @@ impl SessionGuard {
 
 ### Local provider lifetime
 
-The browser runs in its own process group (`process_group(0)`). It is stopped (SIGTERM, then
-SIGKILL to the group) by `close`, by dropping its guard (synchronously, 1 s grace), by dropping
-the provider, by `max_duration`, and on Unix by a watchdog: `sh -c 'read; kill -KILL -- -PGID;
-rm -rf RUN_DIR'` whose stdin is a pipe held by this process, so any exit of the owner (including
-SIGKILL or `os._exit`) kills the browser and removes its temporary user-data-dir. Windows lacks
-the watchdog (PLAN.md).
+The browser runs in its own process group (`process_group(0)`). It is stopped (SIGTERM to the
+browser process, so that Chromium can write its profile, then SIGKILL to the group) by `close`, by
+dropping its guard (synchronously, 1 s grace), by dropping the provider, by `max_duration`, and on
+Unix by a watchdog: `sh -c 'read; kill -KILL -- -PGID; rm -rf RUN_DIR'` whose stdin is a pipe held
+by this process, so any exit of the owner (including SIGKILL or `os._exit`) kills the browser and
+removes its temporary user-data-dir. Windows lacks the watchdog (PLAN.md).
+
+If the started program is a wrapper script, the SIGTERM goes to the browser it runs, whose process id is in
+Chromium's `SingletonLock`.
+
+A persistent profile belongs to one session until its browser has stopped. A second launch fails with
+`InvalidOption` ("in use"), but if the browser is being stopped (also after a cancelled launch), it
+waits for that, up to 5 s.
 
 ## 7. Bindings, CLI and MCP
 

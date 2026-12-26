@@ -240,6 +240,26 @@ async fn list_follows_the_cursor() {
     assert_eq!(all.len(), 2);
 }
 
+/// Without a session (or while one is starting), steel-browser lists one with the status `idle`.
+#[tokio::test]
+async fn self_hosted_idle_entry_is_not_listed() {
+    let server = MockServer::start().await;
+    let past = "00000000-0000-4000-8000-000000000002";
+    Mock::given(method("GET"))
+        .and(path("/v1/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "sessions": [session_json(ID, "idle", json!({})), session_json(past, "released", json!({}))]
+        })))
+        .mount(&server)
+        .await;
+    let all = browsers(&server)
+        .list_sessions(&ListFilter::all())
+        .await
+        .unwrap();
+    let ids: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, [past]);
+}
+
 #[tokio::test]
 async fn read_only_live_view_adds_interactive_false() {
     let server = MockServer::start().await;
@@ -653,4 +673,49 @@ async fn closing_an_ended_session_is_not_an_error() {
         .unwrap();
     guard.close().await.unwrap();
     assert!(guard.is_closed());
+}
+
+/// A close that failed must not count as done: nothing would try again, or warn.
+#[tokio::test]
+async fn failed_closes_are_errors() {
+    let failed = json!({"success": false, "message": "Failed to release session"});
+    for (code, body, status) in [
+        (200, failed, "live"),
+        // `idle`: a status that this crate doesn't know.
+        (500, json!({"message": "boom"}), "idle"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/sessions"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(session_json(
+                ID,
+                "live",
+                json!({}),
+            )))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/sessions/{ID}/release")))
+            .respond_with(ResponseTemplate::new(code).set_body_json(body))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/sessions/{ID}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(session_json(
+                ID,
+                status,
+                json!({}),
+            )))
+            .mount(&server)
+            .await;
+        let browsers = browsers(&server);
+        let guard = browsers.launch(&SessionOptions::default()).await.unwrap();
+        assert!(matches!(
+            browsers.close_session(ID).await,
+            Err(Error::Api { .. })
+        ));
+        assert!(matches!(guard.close().await, Err(Error::Api { .. })));
+        assert!(!guard.is_closed());
+        guard.detach();
+    }
 }

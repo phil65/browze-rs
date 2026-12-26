@@ -234,12 +234,14 @@ fn proxy_url(
 ) -> Result<String> {
     let mut url = url::Url::parse(server)
         .map_err(|e| Error::invalid("proxy.server", format!("'{server}': {e}")))?;
+    // The setters encode everything but '%': '%41' in a password would arrive as 'A'.
+    let escaped = |value: &str| value.replace('%', "%25");
     if let Some(user) = username {
-        url.set_username(user)
+        url.set_username(&escaped(user))
             .map_err(|()| Error::invalid("proxy.username", "cannot be set on this URL"))?;
     }
     if let Some(pass) = password {
-        url.set_password(Some(pass.expose_secret()))
+        url.set_password(Some(&escaped(pass.expose_secret())))
             .map_err(|()| Error::invalid("proxy.password", "cannot be set on this URL"))?;
     }
     Ok(url.to_string())
@@ -305,8 +307,11 @@ impl BrowserProvider for SteelProvider {
                     .unwrap_or_default(),
             };
             for item in items {
-                // Self-hosted steel-browser lists a placeholder without an id when idle.
-                if item.get("id").and_then(Value::as_str).is_none() {
+                // Self-hosted steel-browser always lists one entry as `idle`: a placeholder while
+                // no session runs, or the session whose browser is still starting.
+                if item.get("id").and_then(Value::as_str).is_none()
+                    || item.get("status").and_then(Value::as_str) == Some("idle")
+                {
                     continue;
                 }
                 let session = Self::map_session(item)?;
@@ -327,10 +332,17 @@ impl BrowserProvider for SteelProvider {
     }
 
     async fn close_session(&self, id: &str) -> Result<()> {
-        self.http
-            .post(&format!("v1/sessions/{}/release", segment(id)), &json!({}))
-            .await
-            .map(|_| ())
+        let path = format!("v1/sessions/{}/release", segment(id));
+        let answer = self.http.post(&path, &json!({})).await?;
+        if answer.get("success") == Some(&json!(false)) {
+            return Err(Error::Api {
+                provider: ProviderKind::Steel,
+                status: 200,
+                message: str_field(&answer, "message")
+                    .unwrap_or_else(|| "the session was not released".into()),
+            });
+        }
+        Ok(())
     }
 
     async fn live_view(&self, id: &str, mode: LiveViewMode) -> Result<SecretString> {
@@ -397,12 +409,17 @@ mod tests {
 
     #[test]
     fn proxy_url_embeds_credentials() {
-        let url = proxy_url(
-            "http://proxy.example:8080",
-            Some("user"),
-            Some(&SecretString::from("p@ss".to_string())),
-        )
-        .unwrap();
-        assert_eq!(url, "http://user:p%40ss@proxy.example:8080/");
+        let url = |user, password: &str| {
+            let password = SecretString::from(password.to_string());
+            proxy_url("http://proxy.example:8080", Some(user), Some(&password)).unwrap()
+        };
+        assert_eq!(
+            url("user", "p@ss"),
+            "http://user:p%40ss@proxy.example:8080/"
+        );
+        assert_eq!(
+            url("50%", "ab%41c"),
+            "http://50%25:ab%2541c@proxy.example:8080/"
+        );
     }
 }
