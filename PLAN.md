@@ -62,7 +62,7 @@ repo). Each phase ends green on:
 - [ ] Opt-in live smoke tests per hosted provider (`#[ignore]`, env keys, free tiers), once the
       owner decides which accounts to use.
 - [ ] Publish (after the owner picks the final name): crates.io `browze` +
-      `browze-cli`, PyPI / npm `browze-rs`.
+      `browze-cli`, PyPI `browze-rs`, npm `@phil65/browze-rs`.
 
 **Exit:** all of the above green locally; CI unverified until the repo exists on GitHub.
 

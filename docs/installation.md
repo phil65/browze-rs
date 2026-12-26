@@ -11,7 +11,7 @@
 === "TypeScript / Bun"
 
     ```bash
-    bun add browze-rs   # or: npm install browze-rs
+    bun add @phil65/browze-rs   # or: npm install @phil65/browze-rs
     ```
 
     Prebuilt native binaries for Linux, macOS and Windows.

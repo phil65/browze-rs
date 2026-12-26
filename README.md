@@ -42,7 +42,7 @@ Documentation: <https://phil65.github.io/browze-rs/> · Rust API: <https://phil6
 
 - **Python** (CPython >= 3.14, prebuilt `abi3` wheels): `uv add browze-rs`. Installs one
   command: `browze`.
-- **TypeScript / Bun / Node**: `bun add browze-rs` (or `npm install browze-rs`).
+- **TypeScript / Bun / Node**: `bun add @phil65/browze-rs` (or `npm install @phil65/browze-rs`).
 - **CLI & MCP server**: a binary from GitHub Releases, or `cargo install browze-cli`.
 - **Rust**:
   ```toml
@@ -93,7 +93,7 @@ asyncio.run(main())
 <!-- --8<-- [start:typescript] -->
 
 ```ts
-import { open } from "browze-rs";
+import { open } from "@phil65/browze-rs";
 import { chromium } from "playwright";
 
 const browsers = open("kernel");

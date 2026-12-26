@@ -6,11 +6,11 @@ only (create, CDP URL, live view, list, close, profiles); hand `session.cdpUrl` 
 Puppeteer or any CDP client.
 
 ```bash
-bun add browze-rs   # or: npm install browze-rs
+bun add @phil65/browze-rs   # or: npm install @phil65/browze-rs
 ```
 
 ```ts
-import { open } from "browze-rs";
+import { open } from "@phil65/browze-rs";
 import { chromium } from "playwright";
 
 const browsers = open("steel"); // STEEL_API_KEY from the environment; or open("local")

@@ -114,5 +114,5 @@ jobs:
               (cd "${dir}" && npm publish --access public --provenance)
             fi
           done
-          echo "Publishing root package browze-rs..."
+          echo "Publishing root package @phil65/browze-rs..."
           npm publish --access public --provenance --ignore-scripts

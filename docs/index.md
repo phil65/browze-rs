@@ -18,7 +18,7 @@ connect to that URL and do the automation. At the end, browze makes sure that th
 === "TypeScript"
 
     ```ts
-    import { open } from "browze-rs";
+    import { open } from "@phil65/browze-rs";
 
     await using session = await open("steel").launch({ maxDuration: 300 });
     console.log(session.cdpUrl);
