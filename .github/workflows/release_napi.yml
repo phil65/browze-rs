@@ -102,26 +102,7 @@ jobs:
           bun install
           bunx napi create-npm-dirs
           bunx napi artifacts -d artifacts
-          bun -e '
-            const fs = require("fs");
-            const path = require("path");
-            const root = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const opt = {};
-            for (const entry of fs.readdirSync("npm")) {
-              const p = path.join("npm", entry, "package.json");
-              if (fs.existsSync(p)) {
-                const sub = JSON.parse(fs.readFileSync(p, "utf8"));
-                if (!sub.repository && root.repository) {
-                  sub.repository = root.repository;
-                  fs.writeFileSync(p, JSON.stringify(sub, null, 2) + "\n");
-                }
-                opt[sub.name] = sub.version;
-              }
-            }
-            root.optionalDependencies = opt;
-            fs.writeFileSync("package.json", JSON.stringify(root, null, 2) + "\n");
-            console.log("optionalDependencies:", opt);
-          '
+          bun assemble-npm.mjs
 
       - name: Publish to npm (OIDC)
         if: github.event_name == 'release'
