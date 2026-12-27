@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::mcp::{BrowzeMcp, CloseAllParam, CreateSessionParam, ListSessionsParam, SessionIdParam};
+use crate::mcp::{
+    BrowzeMcp, CloseAllParam, CloseSessionParam, CreateSessionParam, ListSessionsParam,
+    SessionIdParam,
+};
 use crate::{Cli, Command, SessionArgs, SessionCommand};
 
 const TOKEN: &str = "SECRET-TOKEN-123";
@@ -281,4 +284,118 @@ async fn mcp_unsupported_option_is_an_invalid_params_error() {
         .filter(|r| r.method.as_str() == "POST")
         .count();
     assert_eq!(posts, 0);
+}
+
+#[tokio::test]
+async fn mcp_close_all_rejects_all_with_labels() {
+    let (server, browsers) = steel_mock().await;
+    let mcp = BrowzeMcp::new(browsers);
+    let err = mcp
+        .close_all_sessions(Parameters(CloseAllParam {
+            all: true,
+            labels: vec!["job=crawl".into()],
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["kind"], "invalid_option");
+    assert_eq!(release_calls(&server).await, 0);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_close_session_keeps_owned_guard_on_failure() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions"))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(steel_session("s1", json!({"browze": "default"}))),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sessions/s1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(steel_session("s1", json!({"browze": "default"}))),
+        )
+        .mount(&server)
+        .await;
+    // First release fails with 500; subsequent release succeeds.
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions/s1/release"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions/s1/release"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"success": true, "message": "ok"})),
+        )
+        .mount(&server)
+        .await;
+
+    let browsers = Browsers::open(
+        ProviderKind::Steel,
+        ClientOptions::default()
+            .with_base_url(server.uri())
+            .with_api_key("k"),
+    )
+    .unwrap();
+    let mcp = BrowzeMcp::new(browsers);
+    mcp.create_session(Parameters(CreateSessionParam::default()))
+        .await
+        .unwrap();
+
+    // Close fails with 500: must NOT drop the guard (no background duplicate release).
+    let err = mcp
+        .close_session(Parameters(CloseSessionParam { id: "s1".into() }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["kind"], "api");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        release_calls(&server).await,
+        1,
+        "failed close_session must not trigger SessionGuard::drop background release"
+    );
+
+    // The session is still tracked in `owned`, so shutdown cleanup closes it.
+    assert_eq!(mcp.close_owned().await, vec!["s1".to_string()]);
+    assert_eq!(release_calls(&server).await, 2);
+}
+
+#[test]
+fn session_args_reject_proxy_credentials_without_proxy_server() {
+    for payload in [
+        json!({"options": {"proxy_username": "alice"}}),
+        json!({"options": {"proxy_password": "secret"}}),
+        json!({"options": {"proxy_username": "alice", "proxy_password": "secret"}}),
+        json!({"options": {"managed_proxy": true, "proxy_username": "alice"}}),
+        json!({"options": {"no_proxy": true, "proxy_password": "secret"}}),
+    ] {
+        let param: CreateSessionParam = serde_json::from_value(payload.clone()).unwrap();
+        let err = param.options.to_options().unwrap_err();
+        assert_eq!(err.kind(), "invalid_option", "{payload}: {err}");
+    }
+
+    // With proxy_server set, credentials are accepted.
+    let param: CreateSessionParam = serde_json::from_value(json!({
+        "options": {
+            "proxy_server": "http://proxy.example:8080",
+            "proxy_username": "alice",
+            "proxy_password": "secret"
+        }
+    }))
+    .unwrap();
+    let opts = param.options.to_options().unwrap();
+    assert!(matches!(
+        opts.proxy,
+        Some(Proxy::Custom {
+            ref server,
+            ref username,
+            password: Some(_),
+        }) if server == "http://proxy.example:8080" && username.as_deref() == Some("alice")
+    ));
 }

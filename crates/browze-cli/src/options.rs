@@ -145,6 +145,14 @@ impl SessionArgs {
                 "choose one of a managed proxy, a proxy server or no proxy",
             ));
         }
+        if self.proxy_server.is_none()
+            && (self.proxy_username.is_some() || self.proxy_password.is_some())
+        {
+            return Err(Error::invalid(
+                "proxy",
+                "proxy_username and proxy_password require proxy_server",
+            ));
+        }
         o.proxy = if let Some(server) = &self.proxy_server {
             Some(Proxy::Custom {
                 server: server.clone(),

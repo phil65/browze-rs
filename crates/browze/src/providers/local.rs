@@ -194,6 +194,30 @@ pub fn default_profiles_dir() -> PathBuf {
         .join("profiles")
 }
 
+fn check_local_proxy(
+    server: &str,
+    username: &Option<String>,
+    password: &Option<SecretString>,
+) -> Result<()> {
+    let url = url::Url::parse(server).map_err(|_| {
+        Error::invalid(
+            "proxy.server",
+            format!("'{server}' is not a URL (expected scheme://host:port)"),
+        )
+    })?;
+    if username.is_some()
+        || password.is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(Error::invalid(
+            "proxy",
+            "Chromium's --proxy-server takes no credentials",
+        ));
+    }
+    Ok(())
+}
+
 fn check_profile_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 128
@@ -460,12 +484,7 @@ impl LocalProvider {
             password,
         }) = &opts.proxy
         {
-            if username.is_some() || password.is_some() {
-                return Err(Error::invalid(
-                    "proxy",
-                    "Chromium's --proxy-server takes no credentials",
-                ));
-            }
+            check_local_proxy(server, username, password)?;
             args.push(format!("--proxy-server={server}"));
         }
         if self.opts.no_sandbox {
@@ -697,14 +716,12 @@ impl BrowserProvider for LocalProvider {
             ));
         }
         if let Some(Proxy::Custom {
-            username, password, ..
+            server,
+            username,
+            password,
         }) = &opts.proxy
-            && (username.is_some() || password.is_some())
         {
-            return Err(Error::invalid(
-                "proxy",
-                "Chromium's --proxy-server takes no credentials",
-            ));
+            check_local_proxy(server, username, password)?;
         }
         if let Some(profile) = opts.profile.as_ref().and_then(|p| p.profile.as_ref()) {
             check_profile_name(profile.as_str())?;
@@ -1045,5 +1062,58 @@ mod tests {
             .chromium_args(&SessionOptions::default(), Path::new("/tmp/x"))
             .unwrap();
         assert!(args.contains(&"--headless=new".to_string()));
+    }
+
+    #[test]
+    fn local_proxy_rejects_embedded_and_explicit_credentials() {
+        let provider = LocalProvider::new(&ClientOptions::default()).unwrap();
+        let ok_opts = SessionOptions::default().with_proxy(Proxy::Custom {
+            server: "http://proxy.example:8080".into(),
+            username: None,
+            password: None,
+        });
+        assert!(provider.validate(&ok_opts).is_ok());
+        let args = provider
+            .chromium_args(&ok_opts, Path::new("/tmp/x"))
+            .unwrap();
+        assert!(args.contains(&"--proxy-server=http://proxy.example:8080".to_string()));
+
+        for server in [
+            "http://alice:s3cret@proxy.example:8080",
+            "http://alice@proxy.example:8080",
+            "http://:s3cret@proxy.example:8080",
+            "socks5://alice:s3cret@127.0.0.1:1080",
+        ] {
+            let opts = SessionOptions::default().with_proxy(Proxy::Custom {
+                server: server.into(),
+                username: None,
+                password: None,
+            });
+            let err = provider.validate(&opts).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidOption { ref option, .. } if option == "proxy"),
+                "{server}: {err:?}"
+            );
+            assert!(
+                !err.to_string().contains("s3cret"),
+                "error must not leak password: {err}"
+            );
+            assert!(
+                provider.chromium_args(&opts, Path::new("/tmp/x")).is_err(),
+                "{server}"
+            );
+        }
+
+        let explicit = SessionOptions::default().with_proxy(Proxy::Custom {
+            server: "http://proxy.example:8080".into(),
+            username: Some("alice".into()),
+            password: None,
+        });
+        assert!(provider.validate(&explicit).is_err());
+        assert!(
+            provider
+                .chromium_args(&explicit, Path::new("/tmp/x"))
+                .is_err()
+        );
     }
 }

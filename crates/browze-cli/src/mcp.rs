@@ -232,9 +232,15 @@ impl BrowzeMcp {
         &self,
         Parameters(p): Parameters<CloseSessionParam>,
     ) -> Result<String, McpError> {
-        let owned = self.owned.lock().await.remove(&p.id);
+        let owned = self.owned.lock().await.get(&p.id).cloned();
         match owned {
-            Some(guard) => guard.close().await.map_err(err)?,
+            Some(guard) => {
+                guard.close().await.map_err(err)?;
+                let mut map = self.owned.lock().await;
+                if map.get(&p.id).is_some_and(|g| Arc::ptr_eq(g, &guard)) {
+                    map.remove(&p.id);
+                }
+            }
             None => self.browsers.close_session(&p.id).await.map_err(err)?,
         }
         text(&json!({"closed": p.id}))
@@ -252,6 +258,9 @@ impl BrowzeMcp {
         &self,
         Parameters(p): Parameters<CloseAllParam>,
     ) -> Result<String, McpError> {
+        if p.all && !p.labels.is_empty() {
+            return Err(err(Error::invalid("all", "cannot be combined with labels")));
+        }
         let closed = if p.all {
             self.browsers.close_all().await
         } else {
