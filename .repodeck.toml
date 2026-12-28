@@ -52,6 +52,15 @@ package = "rmcp"
 pin_regex = { file = "Cargo.lock", pattern = 'name = "rmcp"\nversion = "([^"]+)"' }
 code = ["crates/browze-cli/src/mcp.rs"]
 
+[[watch]]
+name = "Chromium remote debugging"
+type = "manual"
+url = "https://chromedevtools.github.io/devtools-protocol/"
+pin = "Chrome 158"
+last_checked = "2026-12-12"
+cadence = "90d"
+code = ["crates/browze/tests/local_chromium.rs"]
+
 [[tasks]]
 id = "check-all"
 name = "Format, clippy & test workspace"
