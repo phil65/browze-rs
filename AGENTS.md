@@ -74,6 +74,9 @@ cd crates/browze-napi && bun install && bun run build && bun run typecheck && bu
 
 ## Specs
 
+`.repodeck.toml` has the upstreams with their pins (`[[watch]]`) and the recurring jobs with their steps
+(`[[tasks]]`, e.g. `sync-kernel`): look there before a sync.
+
 Pin the upstream API version / commit whenever a provider changes; `.github/workflows/specs.yml`
 re-downloads the specs weekly and fails when the trimmed copies differ.
 
