@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.4 (2026-12-29)
+
+- MCP server: `close_all_sessions` with both `all` and `labels` is an error. It closed every session of the
+  account and ignored the labels.
+- MCP server: a session whose close failed or was cancelled stays tracked, so it is closed at the end.
+- `proxy_username` and `proxy_password` without a `proxy_server` are an error; they were dropped without a word.
+- Local: a proxy URL with a user and a password in it is refused, as separate credentials are. They ended up in the
+  browser's command line.
+
 ## 0.2.3 (2026-12-26)
 
 - On npm the package is `@phil65/browze-rs` (`browze-rs` is refused there: too similar to another one).
